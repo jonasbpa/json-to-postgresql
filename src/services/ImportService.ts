@@ -1,7 +1,9 @@
 import path from "path";
+import { readdir } from "node:fs/promises";
 import { Column } from "@src/types/Column";
 import { ImportConfig } from "@src/types/ImportConfig";
 import { DatabaseService } from "@src/services/DatabaseService";
+import { BunFile, Glob } from "bun";
 
 export class ImportService {
 	private readonly databaseService?: DatabaseService;
@@ -12,15 +14,9 @@ export class ImportService {
 	}
 
 	async exec() {
-		for (const file of this.config.filePath) {
-			const content = await Bun.file(
-				path.join(__dirname, "../../", file)
-			).json();
-			const fileSplit = file.split("/");
-			const tableName = fileSplit[fileSplit.length - 1].replace(
-				".json",
-				""
-			);
+		for (const file of await this.getAllFiles()) {
+			const tableName = path.parse(file.name!).name;
+			const content = await file.json();
 			const columns = this.generateColumns(content);
 			if (this.config.action?.startsWith("create")) {
 				await this.createTable(tableName, columns);
@@ -42,6 +38,55 @@ export class ImportService {
 				}
 			}
 		}
+	}
+
+	private async getAllFiles(): Promise<BunFile[]> {
+		const files: BunFile[] = [];
+
+		for (const filePath of this.config.filePath) {
+			const rootPath = path.join(__dirname, "../../");
+
+			if (filePath.includes("*")) {
+				const glob = new Glob(filePath);
+				for await (const found of glob.scan(rootPath)) {
+					const file = Bun.file(path.join(rootPath, found));
+					if (
+						!(await file.exists()) ||
+						!file.type.includes("application/json")
+					)
+						continue;
+					files.push(file);
+				}
+				continue;
+			}
+
+			const fullPath = path.join(rootPath, filePath);
+			const file = Bun.file(fullPath);
+			const stat = await file.stat();
+			if (stat.isDirectory()) {
+				for (const found of await readdir(fullPath)) {
+					const file = Bun.file(path.join(fullPath, found));
+					if (
+						!(await file.exists()) ||
+						!file.type.includes("application/json")
+					) {
+						continue;
+					}
+					files.push(file);
+				}
+				continue;
+			}
+			if (
+				!(await file.exists()) ||
+				!stat.isFile() ||
+				!file.type.includes("application/json")
+			) {
+				continue;
+			}
+			files.push(file);
+		}
+
+		return files;
 	}
 
 	private createTable = async (tableName: string, columns: Array<Column>) => {
@@ -85,9 +130,9 @@ export class ImportService {
 
 	static createTableQuery = (tableName: string, columns: Array<Column>) => {
 		return `CREATE TABLE IF NOT EXISTS ${tableName}
-                (
-                    ${columns.map((x) => x.getCreateString).join(",\n")}
-                ) USING HEAP;`;
+				(
+					${columns.map((x) => x.getCreateString).join(",\n")}
+				) USING HEAP;`;
 	};
 
 	static alterTableQuery = (tableName: string, columns: Array<Column>) => {
