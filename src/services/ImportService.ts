@@ -18,6 +18,7 @@ export class ImportService {
 			const tableName = path.parse(file.name!).name;
 			const content = await file.json();
 			const columns = this.generateColumns(content);
+
 			if (this.config.action?.startsWith("create")) {
 				await this.createTable(tableName, columns);
 			}
@@ -30,15 +31,62 @@ export class ImportService {
 				this.config.action === "insert" ||
 				this.config.action?.endsWith("Insert")
 			) {
-				// limit insert queries to 10k entries at a time
+				// For pure insert (no create/alter), filter to only columns that exist in the DB
+				const insertColumns =
+					this.config.action === "insert"
+						? await this.filterToExistingColumns(tableName, columns)
+						: columns;
+
 				const chunkSize = 10_000;
 				for (let i = 0; i < content.length; i += chunkSize) {
 					const chunk = content.slice(i, i + chunkSize);
-					await this.insertRows(tableName, columns, chunk);
+					const chunkIndex = Math.floor(i / chunkSize) + 1;
+					await this.insertRows(
+						tableName,
+						insertColumns,
+						chunk,
+						chunkIndex
+					);
 				}
 			}
 		}
 	}
+
+	private filterToExistingColumns = async (
+		tableName: string,
+		columns: Array<Column>
+	): Promise<Array<Column>> => {
+		if (!this.databaseService) {
+			console.warn(
+				`Warning: No connection string provided. Cannot detect existing columns for table "${tableName}". Using all detected columns.`
+			);
+			return columns;
+		}
+
+		const existingColumns =
+			await this.databaseService.getTableColumns(tableName);
+		if (existingColumns.length === 0) {
+			console.warn(
+				`Warning: Table "${tableName}" has no columns or does not exist. Using all detected columns.`
+			);
+			return columns;
+		}
+
+		const filtered = columns.filter((col) =>
+			existingColumns.includes(col.key)
+		);
+		const ignored = columns.filter(
+			(col) => !existingColumns.includes(col.key)
+		);
+
+		if (ignored.length > 0) {
+			console.log(
+				`Ignoring columns not found in table "${tableName}": ${ignored.map((c) => c.key).join(", ")}`
+			);
+		}
+
+		return filtered;
+	};
 
 	private async getAllFiles(): Promise<BunFile[]> {
 		const files: BunFile[] = [];
@@ -99,7 +147,14 @@ export class ImportService {
 	};
 
 	private alterTable = async (tableName: string, columns: Array<Column>) => {
-		const query = ImportService.alterTableQuery(tableName, columns);
+		const existingColumnNames = this.databaseService
+			? await this.databaseService.getTableColumns(tableName)
+			: [];
+		const query = ImportService.alterTableQuery(
+			tableName,
+			columns,
+			existingColumnNames
+		);
 		await Bun.write(
 			path.join(__dirname, `../../queries/alter/${tableName}.sql`),
 			query
@@ -110,7 +165,8 @@ export class ImportService {
 	private insertRows = async (
 		tableName: string,
 		columns: Array<Column>,
-		content: Array<object>
+		content: Array<object>,
+		chunkIndex: number
 	) => {
 		const columnNames = columns.map((x) => x.key);
 		const query =
@@ -122,7 +178,10 @@ export class ImportService {
 				: "DO NOTHING") +
 			`;`;
 		await Bun.write(
-			path.join(__dirname, `../../queries/insert/${tableName}.sql`),
+			path.join(
+				__dirname,
+				`../../queries/insert/${tableName}_${chunkIndex}.sql`
+			),
 			query
 		);
 		if (this.databaseService) await this.databaseService.query(query);
@@ -135,8 +194,28 @@ export class ImportService {
 				) USING HEAP;`;
 	};
 
-	static alterTableQuery = (tableName: string, columns: Array<Column>) => {
-		return `ALTER TABLE IF EXISTS ${tableName} ${columns.map((x) => x.getReplaceString).join(",\n")};`;
+	static alterTableQuery = (
+		tableName: string,
+		columns: Array<Column>,
+		existingColumnNames: string[] = []
+	) => {
+		const parts: string[] =
+			existingColumnNames.length > 0
+				? [
+						...columns
+							.filter((col) =>
+								existingColumnNames.includes(col.key)
+							)
+							.map((col) => col.getReplaceString),
+						...columns
+							.filter(
+								(col) => !existingColumnNames.includes(col.key)
+							)
+							.map((col) => `ADD COLUMN "${col.key}" ${col.type}`)
+					]
+				: columns.map((col) => col.getReplaceString);
+
+		return `ALTER TABLE IF EXISTS ${tableName}\n\t${parts.join(",\n\t")};`;
 	};
 
 	private generateColumns = (content: Array<object>): Array<Column> => {
@@ -229,7 +308,7 @@ export class ImportService {
 			case "TEXT":
 				return `E${stringed.replace(/'/g, "\\'").replace(/"/g, "'")}`;
 			case "JSONB":
-				return `'${stringed}'`;
+				return `'${stringed.replace(/'/g, "''")}'`;
 			case "NULL":
 				throw new Error("NULL COLUMN");
 		}

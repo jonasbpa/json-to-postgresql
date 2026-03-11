@@ -17,4 +17,19 @@ export class DatabaseService {
 			client.release();
 		}
 	}
+
+	async getTableColumns(tableName: string): Promise<string[]> {
+		const client = await this.connection.connect();
+		try {
+			const result = await client.query(
+				`SELECT column_name FROM information_schema.columns WHERE table_name = $1 AND table_schema = 'public'`,
+				[tableName]
+			);
+			return result.rows.map(
+				(row: { column_name: string }) => row.column_name
+			);
+		} finally {
+			client.release();
+		}
+	}
 }
