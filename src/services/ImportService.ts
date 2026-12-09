@@ -1,14 +1,11 @@
 import path from "path";
 import { readdir } from "node:fs/promises";
-import { Column, ColumnType } from "@src/types/Column";
-import { ImportConfig } from "@src/types/ImportConfig";
-import { DatabaseService } from "@src/services/DatabaseService";
-import {
-	markInsertFile,
-	removeStaleInsertFiles
-} from "@src/services/insertFiles";
-import { FILE_HEADER, quoteIdentifier, quoteLiteral } from "@src/services/sql";
 import { BunFile, Glob } from "bun";
+import { Column, ColumnType } from "../types/Column";
+import { ImportConfig } from "../types/ImportConfig";
+import { DatabaseService } from "./DatabaseService";
+import { markInsertFile, removeStaleInsertFiles } from "./insertFiles";
+import { FILE_HEADER, quoteIdentifier, quoteLiteral } from "./sql";
 
 /** Number types from narrow to wide. A column is only ever changed to a wider one. */
 const NUMBER_TYPES = [

@@ -2,27 +2,36 @@
     "name": "json-to-postgresql",
     "version": "3.0.1",
     "private": false,
+    "description": "Convert JSON files to PostgreSQL tables and queries with Bun.",
     "license": "MIT",
-    "main": "src/index.ts",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/jonasbpa/json-to-postgresql.git"
+    },
+    "homepage": "https://github.com/jonasbpa/json-to-postgresql#readme",
+    "bugs": {
+        "url": "https://github.com/jonasbpa/json-to-postgresql/issues"
+    },
+    "bin": {
+        "json-to-postgresql": "src/cli.cjs"
+    },
+    "files": ["src"],
     "scripts": {
-        "start": "bun src/index.ts",
+        "start": "bun src/cli.cjs",
         "build": "tsc -p .",
         "lint": "eslint src test --ext .ts",
         "typecheck": "tsc -p . --noEmit"
     },
     "dependencies": {
         "commander": "^13.1.0",
-        "pg": "^8.11.3",
-        "reflect-metadata": "^0.1.13"
+        "pg": "^8.11.3"
     },
     "devDependencies": {
-        "@commander-js/extra-typings": "^13.1.0",
         "@types/bun": "^1.2.4",
         "@types/node": "^20.3.3",
         "@types/pg": "^8.10.3",
         "@typescript-eslint/eslint-plugin": "^6.21.0",
         "@typescript-eslint/parser": "^6.21.0",
-        "bun": "^1.2.4",
         "eslint": "8.42",
         "eslint-config-prettier": "^9.1.0",
         "eslint-plugin-prettier": "^5.2.3",

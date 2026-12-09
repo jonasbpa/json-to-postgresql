@@ -14,13 +14,14 @@ bun start examples/users.json                 # write SQL to queries/, no databa
 bun start -c "$DATABASE_URL" examples/users.json   # also run it
 bun run lint                                  # ESLint + Prettier on src/ and test/
 bun run typecheck
-bun test                                      # PostgreSQL tests need TEST_DATABASE_URL, some also psql
+bun test ./test/                              # PostgreSQL tests need TEST_DATABASE_URL, some also psql
 ```
 
-Run `bun test` directly, not through a package script: scripts pick the older Bun in `node_modules`, where the PostgreSQL tests hang. CI (`.github/workflows/ci.yml`) runs lint, typecheck, the tests and an import of `examples/users.json` into PostgreSQL 18. `bun run build` compiles to `dist/`, but that output does not run: the `@src/*` path alias is not rewritten. Run the TypeScript source.
+CI (`.github/workflows/ci.yml`) runs lint, typecheck, the tests and an import of `examples/users.json` into PostgreSQL 18. Use `bun test test/package.test.ts` for the packed CLI tests. They need `tar` and `node`, and run on Linux and Windows in CI. `bun run build` compiles to `dist/`. The package runs TypeScript source with Bun.
 
 ## Architecture
 
+- `src/cli.cjs`: executable with a Bun shebang and a startup message for Node users.
 - `src/index.ts`: parses the flags with Commander and builds an `ImportConfig`.
 - `src/services/ImportService.ts`: finds the files, detects columns from every row, builds the SQL, writes it to `queries/{create,alter,insert}/` and runs it when there is a connection.
 - `src/services/DatabaseService.ts`: `pg` pool, runs queries and reads the column names and types of the table that the `search_path` gives.
@@ -31,7 +32,7 @@ Run `bun test` directly, not through a package script: scripts pick the older Bu
 
 ## Things to know
 
-- Input paths are resolved from the repository root, not from the current directory.
+- Inputs and the generated `queries/` folder are resolved from the current working directory. Absolute input paths also work.
 - The table name is the file name without `.json`, with A-Z in lower case.
 - SQL is built as text, not with query parameters, because the saved files hold the same queries that run. Use `quoteIdentifier` and `quoteLiteral` for anything that comes from a file or an option. Treat any change here as security-sensitive.
 - Falsy values (`null`, `false`, `0`, `""`) decide the type of a column only when it has no other value. A column with only `null` is `TEXT`.

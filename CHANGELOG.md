@@ -4,6 +4,10 @@ Versions follow `package.json`. They have no Git tags or GitHub releases, so the
 
 ## Unreleased
 
+**Added**
+
+- Run `bunx json-to-postgresql` from any folder once the package is published. Bun is required.
+
 **Security**
 
 - File names and JSON keys can no longer run as SQL. Every name and value is quoted, in the saved files and in the queries that run.
@@ -11,6 +15,7 @@ Versions follow `package.json`. They have no Git tags or GitHub releases, so the
 
 **Changed behavior**
 
+- Inputs and `queries/` now use the current working directory. If you run the tool from a clone, start it in the repository root to keep using the clone's `examples/`, `collections/` and `queries/` folders.
 - Number columns are `INTEGER`, `BIGINT` or `NUMERIC`, depending on their values. They were always `INTEGER`, which rounded decimals.
 - Columns that only have `null`, `false`, `0` or empty text are no longer left out. With only `null`, the type is `TEXT`. With `-r`, these values now replace the ones in the table. Use `-i` to leave a column out.
 - **Tables created by an earlier version** may have `INTEGER` columns for decimals, or miss the columns above. Importing into them now stops with an error instead of losing data. Only `-a insert` still skips the missing columns, and says so. Run the import once with `-a alterAndInsert` and a connection to update the table, and add `-r` to correct the rows that are already there.
@@ -21,6 +26,9 @@ Versions follow `package.json`. They have no Git tags or GitHub releases, so the
 
 **Fixed**
 
+- Absolute paths work for files, directories and globs.
+- Unknown actions exit with an error before importing any files.
+- A smaller import removes unused insert chunks from the previous import. Only unchanged files with the tool's verification marker for that input file name are removed.
 - Double quotes in text are kept. They became single quotes.
 - Line breaks and other control characters are written as escapes, so editors and Windows tools cannot change them in a saved file.
 - A missing key is stored as `NULL` instead of stopping the import.

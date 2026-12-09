@@ -1,4 +1,4 @@
-import { quoteIdentifier } from "@src/services/sql";
+import { quoteIdentifier } from "../services/sql";
 
 export type ColumnType =
 	| "INTEGER"

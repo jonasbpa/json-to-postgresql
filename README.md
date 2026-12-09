@@ -11,7 +11,18 @@ Use it when you have an export, such as a collection from a document database, a
 
 ## Quick start
 
-Install [Git](https://git-scm.com/downloads) and [Bun](https://bun.sh/docs/installation), then get the project:
+Install [Bun](https://bun.sh/docs/installation). **Available after the first npm release.** Run from the folder where you want the `queries/` output.
+
+```sh
+bunx json-to-postgresql data.json
+bunx json-to-postgresql data.json -c "$DATABASE_URL"
+```
+
+The first command saves SQL. The second also runs it on PostgreSQL. Input paths can be absolute or relative to your current folder. Use quotes around paths with spaces and globs you want the CLI to expand.
+
+### Run from a clone
+
+Install [Git](https://git-scm.com/downloads) and clone the project.
 
 ```sh
 git clone https://github.com/jonasbpa/json-to-postgresql.git
@@ -19,7 +30,7 @@ cd json-to-postgresql
 bun install
 ```
 
-### 1. Generate the SQL
+#### 1. Generate the SQL
 
 ```sh
 bun start examples/users.json
@@ -42,7 +53,7 @@ The `CREATE TABLE` query contains these columns:
 "createdAt" TIMESTAMPTZ
 ```
 
-### 2. Run it on a database
+#### 2. Run it on a database
 
 Pass a connection string with `-c` to run the queries as well as save them. To try it with a disposable PostgreSQL in [Docker](https://docs.docker.com/get-started/get-docker/):
 
@@ -59,22 +70,23 @@ docker exec json-demo psql -U postgres -c "TABLE users"
 
 Remove the demo database with `docker stop json-demo`.
 
-### 3. Import your own files
+### Import your own files
 
-Put your files in `collections/`, which Git ignores, and name each one after the table you want. Read the [known limits](#known-limits) first.
+Name each file after the table you want. In a clone, you can keep your files in `collections/`, which Git ignores. Read the [known limits](#known-limits) first.
 
 ```sh
-bun start collections/orders.json       # one file
-bun start collections/                  # every .json file in a directory
-bun start "collections/orders_*.json"   # a glob
+bunx json-to-postgresql collections/orders.json       # one file
+bunx json-to-postgresql collections/                  # every .json file in a directory
+bunx json-to-postgresql "collections/orders_*.json"   # a glob
 ```
 
-Paths are relative to the project directory. Absolute paths do not work.
+Use `bun start` in place of `bunx json-to-postgresql` to run these examples from a clone.
+To run a clone's CLI from another folder, call `bun /path/to/json-to-postgresql/src/cli.cjs` with your inputs.
 
 ## Options
 
 ```sh
-bun start [options] <files, directories or globs...>
+bunx json-to-postgresql [options] <files, directories or globs...>
 ```
 
 | Option | What it does | Default |
@@ -95,7 +107,7 @@ bun start [options] <files, directories or globs...>
 | `createAndInsert` | `create`, then inserts every detected column. |
 | `alterAndInsert` | `alter`, then inserts every detected column. |
 
-Action names are case-sensitive. An unknown action does nothing and still prints `Success!`.
+Action names are case-sensitive. An unknown action exits with an error before importing any files.
 
 ### Detected types
 
@@ -149,12 +161,13 @@ Some values need attention:
 
 Tables are found and created through the `search_path` of the connection, which is usually the `public` schema.
 
+After a successful insert, the tool removes unused numbered insert files it can verify it generated for that input file name. Older files without the verification marker and files you edit or rename are kept.
+
 ## Planned
 
 - Detection of table constraints, and more of the table structure, when not creating the table
 - Interactive config for confirming or changing types after JSON auto-detection
 - More flags (dynamic indexing, specifying types, etc.)
-- npm package and npx/bunx usage
 - GUI (maybe?)
 
 ## Community and contributing

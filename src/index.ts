@@ -1,9 +1,9 @@
-import "reflect-metadata";
-import { ImportConfig } from "@src/types/ImportConfig";
-import { ImportService } from "@src/services/ImportService";
-import { Command, Option } from "@commander-js/extra-typings";
+import { Command, Option } from "commander";
+import { ImportConfig } from "./types/ImportConfig";
+import { ImportService } from "./services/ImportService";
 
 const program = new Command()
+	.name("json-to-postgresql")
 	.option("-r, --replace")
 	.addOption(
 		new Option("-a, --action <action>")
@@ -14,14 +14,20 @@ const program = new Command()
 				"createAndInsert",
 				"alterAndInsert"
 			])
-			.default("createAndInsert" as const)
+			.default("createAndInsert")
 	)
 	.option("-i, --ignore <string>")
 	.option("-p, --primary <string>")
 	.option("-c, --connection <string>")
 	.argument("<string...>")
 	.parse();
-const options = program.opts();
+const options = program.opts<{
+	action: ImportConfig["action"];
+	replace?: boolean;
+	ignore?: string;
+	primary?: string;
+	connection?: string;
+}>();
 
 const config: ImportConfig = {
 	filePath: program.args,
