@@ -111,8 +111,8 @@ describe("values", () => {
 	});
 
 	test("decimals are quoted, so an INTEGER column refuses them instead of rounding", () => {
-		expect(literal(1.5, "NUMERIC" as Column["type"])).toBe("'1.5'");
-		expect(literal(2, "NUMERIC" as Column["type"])).toBe("2");
+		expect(literal(1.5, "NUMERIC")).toBe("'1.5'");
+		expect(literal(2, "NUMERIC")).toBe("2");
 	});
 
 	test("null and a missing key become NULL", () => {

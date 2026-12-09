@@ -1,9 +1,17 @@
 import { quoteIdentifier } from "@src/services/sql";
 
+export type ColumnType =
+	| "INTEGER"
+	| "BIGINT"
+	| "NUMERIC"
+	| "TEXT"
+	| "BOOLEAN"
+	| "JSONB"
+	| "TIMESTAMPTZ";
+
 export interface IColumn {
 	key: string;
-	type: "NULL" | "INTEGER" | "TEXT" | "BOOLEAN" | "JSONB" | "TIMESTAMPTZ";
-	size?: number;
+	type: ColumnType;
 	primary?: boolean;
 }
 
@@ -11,13 +19,11 @@ export class Column {
 	constructor(column: IColumn) {
 		this.key = column.key;
 		this.type = column.type;
-		this.size = column.size;
 		this.primary = column.primary;
 	}
 
 	key: string;
-	type: "NULL" | "INTEGER" | "TEXT" | "BOOLEAN" | "JSONB" | "TIMESTAMPTZ";
-	size?: number;
+	type: ColumnType;
 	primary?: boolean;
 
 	get quotedKey(): string {

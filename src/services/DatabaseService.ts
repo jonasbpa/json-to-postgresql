@@ -18,15 +18,21 @@ export class DatabaseService {
 		}
 	}
 
-	async getTableColumns(tableName: string): Promise<string[]> {
+	/** Maps the column names of the table to their types. */
+	async getTableColumns(tableName: string): Promise<Map<string, string>> {
 		const client = await this.connection.connect();
 		try {
 			const result = await client.query(
-				`SELECT column_name FROM information_schema.columns WHERE table_name = $1 AND table_schema = 'public'`,
+				`SELECT column_name, data_type FROM information_schema.columns WHERE table_name = $1 AND table_schema = 'public'`,
 				[tableName]
 			);
-			return result.rows.map(
-				(row: { column_name: string }) => row.column_name
+			return new Map(
+				result.rows.map(
+					(row: { column_name: string; data_type: string }) => [
+						row.column_name,
+						row.data_type
+					]
+				)
 			);
 		} finally {
 			client.release();

@@ -1,10 +1,21 @@
 import path from "path";
 import { readdir } from "node:fs/promises";
-import { Column } from "@src/types/Column";
+import { Column, ColumnType } from "@src/types/Column";
 import { ImportConfig } from "@src/types/ImportConfig";
 import { DatabaseService } from "@src/services/DatabaseService";
 import { quoteIdentifier, quoteLiteral } from "@src/services/sql";
 import { BunFile, Glob } from "bun";
+
+/** Number types from narrow to wide. A column is only ever changed to a wider one. */
+const NUMBER_TYPES = [
+	"smallint",
+	"integer",
+	"bigint",
+	"numeric",
+	"real",
+	"double precision"
+];
+const numberRank = (type: string) => NUMBER_TYPES.indexOf(type.toLowerCase());
 
 export class ImportService {
 	private readonly databaseService?: DatabaseService;
@@ -76,19 +87,15 @@ export class ImportService {
 
 		const existingColumns =
 			await this.databaseService.getTableColumns(tableName);
-		if (existingColumns.length === 0) {
+		if (existingColumns.size === 0) {
 			console.warn(
 				`Warning: Table "${tableName}" has no columns or does not exist. Using all detected columns.`
 			);
 			return columns;
 		}
 
-		const filtered = columns.filter((col) =>
-			existingColumns.includes(col.key)
-		);
-		const ignored = columns.filter(
-			(col) => !existingColumns.includes(col.key)
-		);
+		const filtered = columns.filter((col) => existingColumns.has(col.key));
+		const ignored = columns.filter((col) => !existingColumns.has(col.key));
 
 		if (ignored.length > 0) {
 			console.log(
@@ -166,13 +173,12 @@ export class ImportService {
 		tableName: string,
 		columns: Array<Column>
 	) => {
-		const existingColumnNames = this.databaseService
-			? await this.databaseService.getTableColumns(tableName)
-			: [];
+		const existingColumns =
+			await this.databaseService?.getTableColumns(tableName);
 		const query = ImportService.alterTableQuery(
 			tableName,
 			columns,
-			existingColumnNames
+			existingColumns
 		);
 		await Bun.write(
 			path.join(__dirname, `../../queries/alter/${fileName}.sql`),
@@ -220,89 +226,96 @@ export class ImportService {
 				) USING HEAP;`;
 	};
 
+	/** `existingColumns` maps the column names of the table to their types. */
 	static alterTableQuery = (
 		tableName: string,
 		columns: Array<Column>,
-		existingColumnNames: string[] = []
+		existingColumns: Map<string, string> = new Map()
 	) => {
-		const parts: string[] =
-			existingColumnNames.length > 0
-				? [
-						...columns
-							.filter((col) =>
-								existingColumnNames.includes(col.key)
-							)
-							.map((col) => col.getReplaceString),
-						...columns
-							.filter(
-								(col) => !existingColumnNames.includes(col.key)
-							)
-							.map(
-								(col) =>
-									`ADD COLUMN ${col.quotedKey} ${col.type}`
-							)
-					]
-				: columns.map((col) => col.getReplaceString);
+		const toAdd =
+			existingColumns.size > 0
+				? columns.filter((col) => !existingColumns.has(col.key))
+				: [];
+		const toChange = columns.filter(
+			(col) =>
+				!toAdd.includes(col) &&
+				!ImportService.wouldNarrow(
+					existingColumns.get(col.key),
+					col.type
+				)
+		);
+		const parts = [
+			...toChange.map((col) => col.getReplaceString),
+			...toAdd.map((col) => `ADD COLUMN ${col.quotedKey} ${col.type}`)
+		];
+		if (parts.length === 0) return "-- No columns to change";
 
 		return `ALTER TABLE IF EXISTS ${quoteIdentifier(tableName)}\n\t${parts.join(",\n\t")};`;
 	};
 
+	/** Whole numbers in one file must not round the decimals that the table already has. */
+	private static wouldNarrow = (
+		existingType: string | undefined,
+		type: ColumnType
+	) =>
+		existingType !== undefined &&
+		numberRank(type) >= 0 &&
+		numberRank(existingType) > numberRank(type);
+
 	private generateColumns = (content: Array<object>): Array<Column> => {
-		const columns: Array<Column> = [];
+		const types = new Map<string, ColumnType>();
 
 		// searches for types in ALL elements
-		for (let i = 0; i < content.length; i++) {
-			if (!content[i]) continue;
+		for (const row of content) {
+			if (!row) continue;
 
-			for (const [key, value] of Object.entries(content[i])) {
-				const column = new Column({
-					key,
-					primary: this.checkColumnPrimary(key),
-					type: "NULL"
-				});
-				if (value === null || !value) continue;
+			for (const [key, value] of Object.entries(row)) {
+				if (!value) continue;
+				if (this.config.ignoreColumns?.includes(key)) continue;
 
-				if (this.config.ignoreColumns?.includes(column.key)) continue;
-
-				if (typeof value === "number") {
-					column.type = "INTEGER";
-				} else if (typeof value === "string") {
-					if (
-						!new RegExp(
-							/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z?$/
-						).test(value)
-					) {
-						column.type = "TEXT";
-						column.size = value.length;
-					} else {
-						column.type = "TIMESTAMPTZ";
-					}
-				} else if (typeof value === "boolean") {
-					column.type = "BOOLEAN";
-				} else if (typeof value === "object") {
-					column.type = "JSONB";
-				}
-				if (column.type === "NULL")
-					throw new Error(`NULL TYPE: ${JSON.stringify(content[i])}`);
-				const foundColumn = columns.find((x) => x.key == key);
-				if (foundColumn) {
-					if (
-						foundColumn.type === "TEXT" &&
-						column.size! > foundColumn.size!
-					) {
-						foundColumn.size = column.size;
-					} else if (foundColumn.type !== column.type) {
-						throw new Error(
-							`DIFFERING TYPES FROM KEY ${key}: ${foundColumn.type} & ${column.type} -> ${JSON.stringify(content[i])}`
-						);
-					}
-				} else {
-					columns.push(column);
-				}
+				const type = ImportService.detectType(key, value);
+				const merged = ImportService.mergeTypes(types.get(key), type);
+				if (!merged)
+					throw new Error(
+						`DIFFERING TYPES FROM KEY ${key}: ${types.get(key)} & ${type} -> ${JSON.stringify(row)}`
+					);
+				types.set(key, merged);
 			}
 		}
 
-		return columns;
+		return [...types].map(
+			([key, type]) =>
+				new Column({ key, type, primary: this.checkColumnPrimary(key) })
+		);
+	};
+
+	private static detectType = (key: string, value: unknown): ColumnType => {
+		if (typeof value === "boolean") return "BOOLEAN";
+		if (typeof value === "string")
+			return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z?$/.test(value)
+				? "TIMESTAMPTZ"
+				: "TEXT";
+		if (typeof value !== "number") return "JSONB";
+
+		if (
+			!Number.isFinite(value) ||
+			Math.abs(value) > Number.MAX_SAFE_INTEGER
+		)
+			throw new Error(
+				`The number in key ${key} is too large and cannot be read exactly (about ${value}). Write it as a string in the JSON file.`
+			);
+		if (!Number.isInteger(value)) return "NUMERIC";
+		return value === (value | 0) ? "INTEGER" : "BIGINT";
+	};
+
+	/** The type that holds the values of both, or undefined when there is none. */
+	private static mergeTypes = (
+		a: ColumnType | undefined,
+		b: ColumnType
+	): ColumnType | undefined => {
+		if (!a || a === b) return b;
+		if (numberRank(a) < 0 || numberRank(b) < 0) return undefined;
+		return numberRank(a) > numberRank(b) ? a : b;
 	};
 
 	private getInsertsFromContent = (content: any, columns: Array<Column>) => {
@@ -339,7 +352,10 @@ export class ImportService {
 			throw new Error(
 				`DIFFERING TYPES FROM KEY ${column.key}: ${column.type} & ${typeof value} -> ${JSON.stringify(row)}`
 			);
-		return String(value);
+		// PostgreSQL rounds an unquoted 1.5 to fit an INTEGER column, and refuses a quoted one
+		return typeof value === "number" && !Number.isInteger(value)
+			? quoteLiteral(String(value))
+			: String(value);
 	};
 
 	private checkColumnPrimary = (columnName: string): boolean =>
