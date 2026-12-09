@@ -1,0 +1,221 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { ImportService } from "@src/services/ImportService";
+import { Column } from "@src/types/Column";
+import { importRows, readQuery, removeTestFiles } from "@test/helpers";
+
+afterEach(removeTestFiles);
+
+const NAME = "jtp_test_unit";
+
+/** The column definitions of the generated CREATE TABLE, such as `"id" INTEGER PRIMARY KEY`. */
+async function createdColumns(rows: Array<object> | string) {
+	await importRows(NAME, rows, { action: "create" });
+	const query = await readQuery("create", NAME);
+	return query
+		.slice(query.indexOf("(") + 1, query.lastIndexOf(")"))
+		.split(",\n")
+		.map((x) => x.trim());
+}
+
+describe("identifiers", () => {
+	const key = 'a"b';
+	const columns = [
+		new Column({ key: 'i"d', type: "INTEGER", primary: true }),
+		new Column({ key, type: "TEXT" })
+	];
+
+	test("quotes in column names are escaped in every query part", () => {
+		expect(ImportService.createTableQuery("t", columns)).toContain(
+			'"i""d" INTEGER PRIMARY KEY'
+		);
+		expect(ImportService.createTableQuery("t", columns)).toContain(
+			'"a""b" TEXT'
+		);
+		expect(ImportService.alterTableQuery("t", columns)).toContain(
+			'ALTER COLUMN "a""b" TYPE TEXT'
+		);
+		expect(ImportService.getPrimaryKeysNames(columns)).toBe('"i""d"');
+		expect(ImportService.getReplacers(columns)).toBe(
+			'"a""b" = EXCLUDED."a""b"'
+		);
+	});
+
+	test("quotes in column names are escaped in the insert query", async () => {
+		await importRows(NAME, [{ 'i"d': 1, [key]: "x" }], {
+			primaryKey: 'i"d',
+			shouldReplace: true
+		});
+		const query = await readQuery("insert", NAME);
+		expect(query).toContain('("i""d", "a""b")');
+		expect(query).toContain(
+			'ON CONFLICT ("i""d") DO UPDATE SET "a""b" = EXCLUDED."a""b";'
+		);
+	});
+
+	test("table names are quoted in every query", async () => {
+		const name = "jtp_test-unit; x";
+		await importRows(name, [{ id: 1 }], { action: "createAndInsert" });
+		await importRows(name, [{ id: 1 }], { action: "alter" });
+		expect(await readQuery("create", name)).toStartWith(
+			`CREATE TABLE IF NOT EXISTS "${name}"`
+		);
+		expect(await readQuery("insert", name)).toStartWith(
+			`INSERT INTO "${name}"(`
+		);
+		expect(await readQuery("alter", name)).toStartWith(
+			`ALTER TABLE IF EXISTS "${name}"`
+		);
+	});
+
+	test("quotes in table names are escaped", () => {
+		expect(ImportService.createTableQuery('t"t', columns)).toContain(
+			'"t""t"'
+		);
+		expect(ImportService.alterTableQuery('t"t', columns)).toContain(
+			'"t""t"'
+		);
+	});
+
+	test("table names are lower case, and the saved files keep the file name", async () => {
+		await importRows("JTP_Test_Mixed", [{ id: 1, camelCase: 1 }]);
+		const query = await readQuery("create", "JTP_Test_Mixed");
+		expect(query).toContain('"jtp_test_mixed"');
+		expect(query).toContain('"camelCase"');
+	});
+
+	test("names PostgreSQL cannot store are refused", async () => {
+		for (const bad of ["a\u0000b", "a\ud800b"])
+			await expect(
+				importRows(NAME, [{ id: 1, [bad]: 1 }])
+			).rejects.toThrow("cannot be stored");
+	});
+});
+
+describe("values", () => {
+	const literal = (value: unknown, type: Column["type"]) =>
+		ImportService.getRowColumnValue(
+			{ key: value },
+			new Column({ key: "key", type })
+		)?.trim();
+
+	test("text keeps its quotes and backslashes", () => {
+		expect(literal('say "hi"', "TEXT")).toBe(`'say "hi"'`);
+		expect(literal("it's", "TEXT")).toBe("'it''s'");
+		expect(literal("a\\'b", "TEXT")).toBe("E'a\\\\''b'");
+	});
+
+	test("JSON is escaped whether or not backslashes are special", () => {
+		expect(literal({ a: `"'\\` }, "JSONB")).toBe(
+			`E'{"a":"\\\\"''\\\\\\\\"}'`
+		);
+	});
+
+	test("decimals are quoted, so an INTEGER column refuses them instead of rounding", () => {
+		expect(literal(1.5, "NUMERIC" as Column["type"])).toBe("'1.5'");
+		expect(literal(2, "NUMERIC" as Column["type"])).toBe("2");
+	});
+
+	test("null and a missing key become NULL", () => {
+		const column = new Column({ key: "constructor", type: "JSONB" });
+		expect(literal(null, "TEXT")?.toUpperCase()).toBe("NULL");
+		expect(ImportService.getRowColumnValue({}, column)?.toUpperCase()).toBe(
+			"NULL"
+		);
+	});
+
+	test("text PostgreSQL cannot store is refused", () => {
+		for (const bad of ["a\u0000b", "a\ud800b"])
+			expect(() => literal(bad, "TEXT")).toThrow("cannot be stored");
+		expect(literal("😀", "TEXT")).toBe("'😀'");
+	});
+
+	test("a number or boolean in a text column is refused", () => {
+		expect(() => literal(0, "TEXT")).toThrow("DIFFERING TYPES");
+		expect(() => literal(false, "TEXT")).toThrow("DIFFERING TYPES");
+	});
+});
+
+describe("detected types", () => {
+	test("numbers get the smallest type that holds every value", async () => {
+		expect(
+			await createdColumns([
+				{ int: 1, big: 1, dec: 1, mix: 3000000000 },
+				{ int: -2147483648, big: 2147483648, dec: 0.1, mix: 1.5 },
+				{ int: 2147483647, big: 0, dec: 2, mix: 1 }
+			])
+		).toEqual([
+			'"int" INTEGER',
+			'"big" BIGINT',
+			'"dec" NUMERIC',
+			'"mix" NUMERIC'
+		]);
+	});
+
+	test("numbers that JavaScript cannot read exactly are refused", async () => {
+		for (const bad of ["9007199254740993", "-9007199254740993", "1e999"])
+			await expect(
+				importRows(NAME, `[{"id":1,"n":${bad}}]`)
+			).rejects.toThrow("cannot be read exactly");
+	});
+
+	test("columns with only empty values are kept", async () => {
+		expect(
+			await createdColumns([
+				{
+					id: 0,
+					no: false,
+					zero: 0,
+					empty: "",
+					none: null,
+					some: null
+				},
+				{ id: 1, no: null, zero: 0, empty: "", none: null, some: 0 }
+			])
+		).toEqual([
+			'"id" INTEGER PRIMARY KEY',
+			'"no" BOOLEAN',
+			'"zero" INTEGER',
+			'"empty" TEXT',
+			'"none" TEXT',
+			'"some" INTEGER'
+		]);
+	});
+
+	test("empty values do not change the type given by the other rows", async () => {
+		expect(
+			await createdColumns([
+				{ json: "", date: null, text: "" },
+				{ json: false, date: "2026-01-15T09:30:00Z", text: "x" },
+				{ json: { a: 1 }, date: null, text: null }
+			])
+		).toEqual(['"json" JSONB', '"date" TIMESTAMPTZ', '"text" TEXT']);
+	});
+
+	test("different types in one column are refused", async () => {
+		for (const [a, b] of [
+			[1, "x"],
+			[0, ""],
+			[{}, 1]
+		])
+			await expect(importRows(NAME, [{ a }, { a: b }])).rejects.toThrow(
+				"DIFFERING TYPES"
+			);
+	});
+
+	test("ignored columns stay out", async () => {
+		await importRows(NAME, [{ id: 1, none: null, x: 1.5 }], {
+			ignoreColumns: ["none", "x"]
+		});
+		expect(await readQuery("create", NAME)).not.toMatch(/none|"x"/);
+		expect(await readQuery("insert", NAME)).not.toMatch(/none|"x"/);
+	});
+
+	test("alter without a connection leaves columns with only empty values alone", async () => {
+		await importRows(NAME, [{ id: 1, none: null, zero: 0 }], {
+			action: "alter"
+		});
+		expect(await readQuery("alter", NAME)).toBe(
+			`ALTER TABLE IF EXISTS "${NAME}"\n\tALTER COLUMN "id" TYPE INTEGER;`
+		);
+	});
+});
