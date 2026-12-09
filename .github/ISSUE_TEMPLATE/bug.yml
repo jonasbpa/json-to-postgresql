@@ -1,0 +1,49 @@
+name: Bug report
+description: Report a reproducible problem
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the [known limits](https://github.com/jonasbpa/json-to-postgresql#known-limits) first. Use made-up data, and remove passwords and hosts from connection strings.
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: The output of `git rev-parse --short HEAD`
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Bun, PostgreSQL and operating system versions
+      placeholder: Bun 1.4.5, PostgreSQL 18, Ubuntu 24.04
+    validations:
+      required: true
+  - type: input
+    id: command
+    attributes:
+      label: Command
+      placeholder: bun start -a create collections/users.json
+    validations:
+      required: true
+  - type: textarea
+    id: json
+    attributes:
+      label: Smallest JSON that shows the problem
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: What happened?
+      description: Include the error or the generated SQL from `queries/`
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true

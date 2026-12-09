@@ -1,0 +1,10 @@
+name: Question or idea
+description: Ask for help or suggest a change
+body:
+  - type: textarea
+    id: details
+    attributes:
+      label: What do you need?
+      description: Describe what you are trying to import and what would help. Use made-up data.
+    validations:
+      required: true
