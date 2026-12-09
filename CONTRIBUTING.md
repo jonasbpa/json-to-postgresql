@@ -19,11 +19,20 @@ bun install
 ```sh
 bun run lint
 bun run typecheck
+bun test
 ```
 
-ESLint also checks the Prettier formatting in `src/`. Run `bun run lint --fix` to fix it.
+ESLint also checks the Prettier formatting in `src/` and `test/`. Run `bun run lint --fix` to fix it.
 
-There is no automated test suite yet. Run your change against a disposable PostgreSQL, as in the [quick start](README.md#quick-start), and describe what you imported in the pull request. CI runs the same checks and imports `examples/users.json` into PostgreSQL 18.
+`bun test` skips the PostgreSQL tests unless `TEST_DATABASE_URL` is set. Point it at a disposable server, such as the one in the [quick start](README.md#2-run-it-on-a-database). The tests create their own database there and drop it at the end:
+
+```sh
+TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5499/postgres bun test
+```
+
+Use the Bun version in `.bun-version` for the tests. The PostgreSQL tests hang on Bun 1.2.4.
+
+Add a test when you change the generated SQL or the type detection. CI runs the same checks on PostgreSQL 18 and imports `examples/users.json`.
 
 Your own files in `collections/*.json` and the generated `queries/**/*.sql` are ignored by Git.
 
