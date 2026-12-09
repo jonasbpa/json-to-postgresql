@@ -30,6 +30,8 @@ bun start examples/users.json
 - `queries/create/users.sql` creates the `users` table.
 - `queries/insert/users_1.sql` inserts the rows.
 
+To run these files yourself, see [running the saved files](#running-the-saved-files).
+
 The `CREATE TABLE` query contains these columns:
 
 ```sql
@@ -55,7 +57,7 @@ bun start -c postgresql://postgres:postgres@127.0.0.1:5499/postgres examples/use
 docker exec json-demo psql -U postgres -c "TABLE users"
 ```
 
-The command prints `Success!` and exits about 10 seconds later, when the idle database connection closes. Remove the demo database with `docker stop json-demo`.
+Remove the demo database with `docker stop json-demo`.
 
 ### 3. Import your own files
 
@@ -89,7 +91,7 @@ bun start [options] <files, directories or globs...>
 | --- | --- |
 | `create` | Creates the table if it does not exist. |
 | `insert` | Inserts the rows. With `-c`, skips JSON columns that the table does not have. |
-| `alter` | Changes the columns to the detected types. With `-c`, also adds the missing columns. It never removes a column. |
+| `alter` | Changes the columns to the detected types. With `-c`, also adds the missing columns, and leaves number columns that are already wider. It never removes a column. |
 | `createAndInsert` | `create`, then inserts every detected column. |
 | `alterAndInsert` | `alter`, then inserts every detected column. |
 
@@ -99,36 +101,58 @@ Action names are case-sensitive. An unknown action does nothing and still prints
 
 | JSON value | PostgreSQL type |
 | --- | --- |
-| Number | `INTEGER` |
+| Whole number | `INTEGER`, or `BIGINT` when a value does not fit (about ±2.1 billion) |
+| Number column with any decimals | `NUMERIC` |
 | Date and time string, such as `2026-01-15T09:30:00Z` | `TIMESTAMPTZ` |
 | Any other string | `TEXT` |
 | `true` or `false` | `BOOLEAN` |
 | Object or array | `JSONB` |
+| Only `null` in the whole column | `TEXT` |
+
+A column that only has `null` gives no hint about its type. It becomes `TEXT` because that type accepts any value you import later. Leave the column out with `-i` if you do not want it.
+
+### Table names
+
+The table is named after the file, with the letters A to Z in lower case: `Users.json` becomes `users`. Other characters stay as they are, so `my-table.json` and `shop.orders.json` need double quotes in your own queries: `SELECT * FROM "my-table"`. A dot does not select a schema. Column names keep their case.
+
+### Running the saved files
+
+Run the files whole, and make `psql` stop at the first error:
+
+```sh
+psql -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -f queries/create/users.sql -f queries/insert/users_1.sql
+```
+
+**Keep `ON_ERROR_STOP=1`, above all when you run create and insert in one transaction.** Each file starts with a line that sets the encoding to UTF-8, and the quoting depends on it. That line has no effect after an error in the same transaction, and a hostile file can cause such an error. Without `ON_ERROR_STOP=1`, `psql` keeps reading. If its own encoding is not UTF-8, it could then run parts of the file as SQL or as commands on your computer.
+
+Do not pass the content of a file to `psql -c`. The encoding line comes too late there, and text can be stored wrongly.
 
 ## Known limits
 
-**Import only files you trust.** File names and JSON keys become part of the SQL without being escaped. Generate the SQL without `-c` and review it when you are not sure about a file.
+File names, JSON keys and values are quoted in the SQL, so they are stored as data and not run. When you run the saved files yourself, this depends on [how you run them](#running-the-saved-files). A file still decides which table and columns are created or changed, and `-r` overwrites rows. Generate the SQL without `-c` and review it when you are not sure about a file.
 
 Your data needs this shape:
 
-- Each file is an array of objects, and every object has the same keys. Use `null` for an empty value, because a missing key stops the import.
+- Each file is an array of objects. A missing key is stored as `NULL`, and with `-r` it also replaces the value in the table.
 - Every file you insert has the primary key column (`id`, or the one you set with `-p`).
-- A key keeps the same type in every object. Mixed types stop the import.
-- File names use lowercase letters, digits and underscores, and start with a letter. The name becomes the table name.
+- A key keeps the same type in every object. Mixed types stop the import, except whole numbers with decimals.
+- File names and keys have at most 63 bytes. PostgreSQL shortens longer names, so files that share their first 63 bytes use the same table.
 
-Some values change or get lost without an error:
+Some values need attention:
 
-- **Decimals are rounded**, because every number column is an `INTEGER`. Numbers outside the `INTEGER` range (about ±2.1 billion) fail.
-- **Double quotes inside text become single quotes.**
-- **A column is left out** when all its values are `null`, `false`, `0` or an empty string.
+- **Whole numbers beyond ±9,007,199,254,740,991 stop the import**, because JavaScript cannot read them exactly. Write them as strings. Inside objects and arrays they are rounded without an error, and numbers too large for JavaScript, such as `1e999`, become `null`.
+- **Decimals keep about 15 to 17 significant digits**, the precision of a JavaScript number.
+- **Timestamps are rounded to microseconds**, the precision of PostgreSQL.
+- **Text with a NUL character (`\u0000`) stops the import**, because PostgreSQL cannot store it.
 
-With `insert` and `alter`, existing columns are looked up in the `public` schema only.
+`alter` does not change an existing column when the file only has `null`, `false`, `0` or empty text for it. PostgreSQL refuses to change a `TEXT` column to another type on its own, even an empty one. Change or drop it yourself first. Without `-c`, `alter` cannot see the current types, so check the file before you run it: changing a column with decimals to `INTEGER` rounds them.
+
+Tables are found and created through the `search_path` of the connection, which is usually the `public` schema.
 
 ## Planned
 
 - Detection of table constraints, and more of the table structure, when not creating the table
 - Interactive config for confirming or changing types after JSON auto-detection
-- Bigint support
 - More flags (dynamic indexing, specifying types, etc.)
 - npm package and npx/bunx usage
 - GUI (maybe?)

@@ -4,6 +4,31 @@ Versions follow `package.json`. They have no Git tags or GitHub releases, so the
 
 ## Unreleased
 
+**Security**
+
+- File names and JSON keys can no longer run as SQL. Every name and value is quoted, in the saved files and in the queries that run.
+- Saved files declare that they are UTF-8, so `psql` reads names and values correctly when its own encoding is different. Run them with `ON_ERROR_STOP=1`, as the [README](README.md#running-the-saved-files) explains. Generate files saved by an earlier version again before you run them.
+
+**Changed behavior**
+
+- Number columns are `INTEGER`, `BIGINT` or `NUMERIC`, depending on their values. They were always `INTEGER`, which rounded decimals.
+- Columns that only have `null`, `false`, `0` or empty text are no longer left out. With only `null`, the type is `TEXT`. With `-r`, these values now replace the ones in the table. Use `-i` to leave a column out.
+- **Tables created by an earlier version** may have `INTEGER` columns for decimals, or miss the columns above. Importing into them now stops with an error instead of losing data. Only `-a insert` still skips the missing columns, and says so. Run the import once with `-a alterAndInsert` and a connection to update the table, and add `-r` to correct the rows that are already there.
+- Table names are quoted. Mixed-case file names still give lower-case tables (`Users.json` is `users`), and dashes, spaces and reserved words now work. **A dot is now part of the name:** `sales.orders.json` creates the table `"sales.orders"`, not `orders` in the schema `sales`.
+- Whole numbers that JavaScript cannot read exactly stop the import. They could be changed without an error when the column was not an `INTEGER`.
+- `alter` with a connection no longer changes a number column to a narrower type, which rounded the decimals in the table.
+- `insert` and `alter` look up the table through the `search_path` of the connection. They only looked in the `public` schema.
+
+**Fixed**
+
+- Double quotes in text are kept. They became single quotes.
+- Line breaks and other control characters are written as escapes, so editors and Windows tools cannot change them in a saved file.
+- A missing key is stored as `NULL` instead of stopping the import.
+- `insert` and `alter` find the table of a file with upper-case letters in its name.
+- The command ends right after `Success!`, instead of about 10 seconds later.
+
+**Other changes**
+
 - `insert` with a connection skips JSON columns that the table does not have.
 - `alter` and `alterAndInsert` with a connection add JSON columns that the table does not have.
 - Insert queries are saved in one file per 10,000 rows, such as `queries/insert/users_1.sql`.
