@@ -7,6 +7,9 @@ afterEach(removeTestFiles);
 
 const NAME = "jtp_test_unit";
 
+/** The first line of every saved file. */
+const HEADER = "SET client_encoding = 'UTF8';\n";
+
 /** The column definitions of the generated CREATE TABLE, such as `"id" INTEGER PRIMARY KEY`. */
 async function createdColumns(rows: Array<object> | string) {
 	await importRows(NAME, rows, { action: "create" });
@@ -57,13 +60,13 @@ describe("identifiers", () => {
 		await importRows(name, [{ id: 1 }], { action: "createAndInsert" });
 		await importRows(name, [{ id: 1 }], { action: "alter" });
 		expect(await readQuery("create", name)).toStartWith(
-			`CREATE TABLE IF NOT EXISTS "${name}"`
+			`${HEADER}CREATE TABLE IF NOT EXISTS "${name}"`
 		);
 		expect(await readQuery("insert", name)).toStartWith(
-			`INSERT INTO "${name}"(`
+			`${HEADER}INSERT INTO "${name}"(`
 		);
 		expect(await readQuery("alter", name)).toStartWith(
-			`ALTER TABLE IF EXISTS "${name}"`
+			`${HEADER}ALTER TABLE IF EXISTS "${name}"`
 		);
 	});
 
@@ -215,7 +218,42 @@ describe("detected types", () => {
 			action: "alter"
 		});
 		expect(await readQuery("alter", NAME)).toBe(
-			`ALTER TABLE IF EXISTS "${NAME}"\n\tALTER COLUMN "id" TYPE INTEGER;`
+			`${HEADER}ALTER TABLE IF EXISTS "${NAME}"\n\tALTER COLUMN "id" TYPE INTEGER;
+`
 		);
+	});
+});
+
+describe("saved files", () => {
+	test("every file declares its encoding on the first line", async () => {
+		const rows = Array.from({ length: 10_001 }, (_, i) => ({ id: i + 1 }));
+		await importRows(NAME, rows);
+		await importRows(NAME, rows, { action: "alter" });
+		for (const query of [
+			await readQuery("create", NAME),
+			await readQuery("alter", NAME),
+			await readQuery("insert", NAME, 1),
+			await readQuery("insert", NAME, 2)
+		])
+			expect(query).toStartWith(HEADER);
+
+		// an alter with nothing to change
+		await importRows(NAME, [{ none: null }], { action: "alter" });
+		expect(await readQuery("alter", NAME)).toStartWith(HEADER);
+	});
+
+	test("control characters in names and values are written as escapes", async () => {
+		const text = "a\r\nb\tc\u001ad\u007fe\rf";
+		const rows = [{ id: 1, [text]: text, json: { [text]: text } }];
+		await importRows(NAME, rows);
+		await importRows(NAME, rows, { action: "alter" });
+		for (const query of [
+			await readQuery("create", NAME),
+			await readQuery("alter", NAME),
+			await readQuery("insert", NAME)
+		]) {
+			expect(query).not.toMatch(/[\r\u001a\u007f]/);
+			expect(query).not.toContain("\nb");
+		}
 	});
 });

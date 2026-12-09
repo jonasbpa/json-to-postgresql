@@ -117,17 +117,20 @@ The table is named after the file, with the letters A to Z in lower case: `Users
 
 File names, JSON keys and values are quoted in the SQL, so they are stored as data and not run. A file still decides which table and columns are created or changed, and `-r` overwrites rows. Generate the SQL without `-c` and review it when you are not sure about a file.
 
+Run the saved files whole, with `psql -f`. Each one starts with a line that sets the encoding to UTF-8. That line has no effect inside a transaction that already failed, or when you pass the file content to `psql -c`. `psql` can then misread names and values if its own encoding is not UTF-8.
+
 Your data needs this shape:
 
 - Each file is an array of objects. A missing key is stored as `NULL`, and with `-r` it also replaces the value in the table.
 - Every file you insert has the primary key column (`id`, or the one you set with `-p`).
 - A key keeps the same type in every object. Mixed types stop the import, except whole numbers with decimals.
-- File names and keys have at most 63 bytes. PostgreSQL shortens longer names.
+- File names and keys have at most 63 bytes. PostgreSQL shortens longer names, so files that share their first 63 bytes use the same table.
 
 Some values need attention:
 
-- **Whole numbers beyond ±9,007,199,254,740,991 stop the import**, because JavaScript cannot read them exactly. Write them as strings. Inside objects and arrays they are rounded without an error.
+- **Whole numbers beyond ±9,007,199,254,740,991 stop the import**, because JavaScript cannot read them exactly. Write them as strings. Inside objects and arrays they are rounded without an error, and numbers too large for JavaScript, such as `1e999`, become `null`.
 - **Decimals keep about 15 to 17 significant digits**, the precision of a JavaScript number.
+- **Timestamps are rounded to microseconds**, the precision of PostgreSQL.
 - **Text with a NUL character (`\u0000`) stops the import**, because PostgreSQL cannot store it.
 
 `alter` does not change an existing column when the file only has `null`, `false`, `0` or empty text for it. PostgreSQL refuses to change a `TEXT` column to another type on its own, even an empty one. Change or drop it yourself first. Without `-c`, `alter` cannot see the current types, so check the file before you run it: changing a column with decimals to `INTEGER` rounds them.

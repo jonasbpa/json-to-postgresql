@@ -35,16 +35,19 @@ export async function importRows(
 	}).exec();
 }
 
-export const readQuery = (
+/** Where the import saves a query. Inserts are numbered, one file per 10,000 rows. */
+export const queryPath = (
 	action: "create" | "alter" | "insert",
-	name: string
+	name: string,
+	chunk = 1
 ) =>
-	Bun.file(
-		path.join(
-			root,
-			`queries/${action}/${name}${action === "insert" ? "_1" : ""}.sql`
-		)
-	).text();
+	path.join(
+		root,
+		`queries/${action}/${name}${action === "insert" ? `_${chunk}` : ""}.sql`
+	);
+
+export const readQuery = (...args: Parameters<typeof queryPath>) =>
+	Bun.file(queryPath(...args)).text();
 
 export async function removeTestFiles() {
 	for (const directory of directories) {

@@ -7,6 +7,7 @@ Versions follow `package.json`. They have no Git tags or GitHub releases, so the
 **Security**
 
 - File names and JSON keys can no longer run as SQL. Every name and value is quoted, in the saved files and in the queries that run.
+- Saved files declare that they are UTF-8, so `psql` reads names and values correctly whatever its own encoding is. Generate files saved by an earlier version again before you run them.
 
 **Changed behavior**
 
@@ -20,6 +21,7 @@ Versions follow `package.json`. They have no Git tags or GitHub releases, so the
 **Fixed**
 
 - Double quotes in text are kept. They became single quotes.
+- Line breaks and other control characters are written as escapes, so editors and Windows tools cannot change them in a saved file.
 - A missing key is stored as `NULL` instead of stopping the import.
 - `insert` and `alter` find the table of a file with upper-case letters in its name.
 - The command ends right after `Success!`, instead of about 10 seconds later.

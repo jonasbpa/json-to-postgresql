@@ -24,7 +24,7 @@ bun test
 
 ESLint also checks the Prettier formatting in `src/` and `test/`. Run `bun run lint --fix` to fix it.
 
-`bun test` skips the PostgreSQL tests unless `TEST_DATABASE_URL` is set. Point it at a disposable server, such as the one in the [quick start](README.md#2-run-it-on-a-database). The tests create their own database there and drop it at the end:
+`bun test` skips the PostgreSQL tests unless `TEST_DATABASE_URL` is set. Point it at a disposable server, such as the one in the [quick start](README.md#2-run-it-on-a-database). The tests create their own database there and drop it at the end. The tests of the saved files also need `psql` on your `PATH`, and are skipped without it:
 
 ```sh
 TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5499/postgres bun test

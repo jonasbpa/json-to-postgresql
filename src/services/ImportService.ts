@@ -3,7 +3,7 @@ import { readdir } from "node:fs/promises";
 import { Column, ColumnType } from "@src/types/Column";
 import { ImportConfig } from "@src/types/ImportConfig";
 import { DatabaseService } from "@src/services/DatabaseService";
-import { quoteIdentifier, quoteLiteral } from "@src/services/sql";
+import { FILE_HEADER, quoteIdentifier, quoteLiteral } from "@src/services/sql";
 import { BunFile, Glob } from "bun";
 
 /** Number types from narrow to wide. A column is only ever changed to a wider one. */
@@ -155,17 +155,24 @@ export class ImportService {
 		return files;
 	}
 
+	/** Saves a query under `queries/` and runs it when there is a connection. */
+	private saveAndRun = async (filePath: string, query: string) => {
+		await Bun.write(
+			path.join(__dirname, "../../queries", filePath),
+			`${FILE_HEADER}${query}
+`
+		);
+		// The driver always uses UTF-8, so the query does not need the header
+		if (this.databaseService) await this.databaseService.query(query);
+	};
+
 	private createTable = async (
 		fileName: string,
 		tableName: string,
 		columns: Array<Column>
 	) => {
 		const query = ImportService.createTableQuery(tableName, columns);
-		await Bun.write(
-			path.join(__dirname, `../../queries/create/${fileName}.sql`),
-			query
-		);
-		if (this.databaseService) await this.databaseService.query(query);
+		await this.saveAndRun(`create/${fileName}.sql`, query);
 	};
 
 	private alterTable = async (
@@ -180,11 +187,7 @@ export class ImportService {
 			columns,
 			existingColumns
 		);
-		await Bun.write(
-			path.join(__dirname, `../../queries/alter/${fileName}.sql`),
-			query
-		);
-		if (this.databaseService) await this.databaseService.query(query);
+		await this.saveAndRun(`alter/${fileName}.sql`, query);
 	};
 
 	private insertRows = async (
@@ -202,14 +205,7 @@ export class ImportService {
 				? `DO UPDATE SET ` + ImportService.getReplacers(columns)
 				: "DO NOTHING") +
 			`;`;
-		await Bun.write(
-			path.join(
-				__dirname,
-				`../../queries/insert/${fileName}_${chunkIndex}.sql`
-			),
-			query
-		);
-		if (this.databaseService) await this.databaseService.query(query);
+		await this.saveAndRun(`insert/${fileName}_${chunkIndex}.sql`, query);
 	};
 
 	/**

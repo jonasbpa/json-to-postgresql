@@ -8,12 +8,20 @@ import {
 } from "bun:test";
 import { Client } from "pg";
 import { ImportConfig } from "@src/types/ImportConfig";
-import { importRows, readQuery, removeTestFiles } from "@test/helpers";
+import {
+	importRows,
+	PREFIX,
+	queryPath,
+	readQuery,
+	removeTestFiles
+} from "@test/helpers";
 
 // Not DATABASE_URL: a developer may have that one set to a database they care about.
 const serverUrl = process.env.TEST_DATABASE_URL;
 if (!serverUrl && process.env.CI)
 	throw new Error("TEST_DATABASE_URL is required in CI");
+const psqlPath = Bun.which("psql");
+if (!psqlPath && process.env.CI) throw new Error("psql is required in CI");
 
 describe.skipIf(!serverUrl)("PostgreSQL", () => {
 	const database = `jtp_test_${process.pid}_${Date.now()}`;
@@ -165,7 +173,7 @@ describe.skipIf(!serverUrl)("PostgreSQL", () => {
 		"C:\\new\\table",
 		"\\u0041",
 		"line\nbreak\r\nand\ttab",
-		"\b\f\u0001\u007f",
+		"\b\f\u0001\u001a1\u007f",
 		"\\'); CREATE TABLE marker(); --",
 		"$1 $$ :name %s ; -- /* */",
 		"ação 日本語 😀 \u2028",
@@ -192,6 +200,7 @@ describe.skipIf(!serverUrl)("PostgreSQL", () => {
 		big: integers[i] ?? null,
 		bool: [true, false, null][i % 3],
 		"ke\"y \\ 'ç": text,
+		'line\r\nbreak \\ " ç': text,
 		onlyNull: null,
 		onlyFalse: false,
 		onlyZero: 0,
@@ -229,6 +238,78 @@ describe.skipIf(!serverUrl)("PostgreSQL", () => {
 			expect(await rows("jtp_test")).toEqual(tricky);
 		});
 	}
+
+	// The pg driver always uses UTF-8, but psql takes its encoding from the environment.
+	describe.skipIf(!psqlPath)("saved files in psql", () => {
+		const runFile = async (encoding: string, file: string) => {
+			// Only the content matters here, and psql on Windows cannot open every file name
+			const copy = queryPath("create", `${PREFIX}_copy`);
+			await Bun.write(copy, await Bun.file(file).text());
+			const psql = Bun.spawn(
+				[psqlPath!, "-X", "-q", "-d", connString, "-f", copy],
+				{
+					env: { ...process.env, PGCLIENTENCODING: encoding },
+					stdout: "pipe",
+					stderr: "pipe"
+				}
+			);
+			const [stdout, stderr, exitCode] = await Promise.all([
+				Bun.readableStreamToText(psql.stdout),
+				Bun.readableStreamToText(psql.stderr),
+				psql.exited
+			]);
+			expect({ stdout, stderr, exitCode }).toEqual({
+				stdout: "",
+				stderr: "",
+				exitCode: 0
+			});
+		};
+
+		const name = "jtp_test_中";
+		const texts = ["中", "い", "é", "ação", "😀"].flatMap((x) =>
+			["", "'", '"', "\\", "\\'", "1'", "\n"].map((y) => x + y)
+		);
+		const data = texts.map((text, i) => ({
+			id: i + 1,
+			text,
+			json: { [text]: text },
+			...Object.fromEntries(texts.map((key) => [key, text]))
+		}));
+
+		for (const encoding of [
+			"UTF8",
+			"GBK",
+			"BIG5",
+			"UHC",
+			"GB18030",
+			"SJIS",
+			"SHIFT_JIS_2004",
+			"JOHAB",
+			"WIN1252"
+		]) {
+			test(`names and values are unchanged with client encoding ${encoding}`, async () => {
+				await importRows(name, data);
+				await importRows(name, data, { action: "alter" });
+				// One process per file, so each file has to work on its own
+				await runFile(encoding, queryPath("create", name));
+				await runFile(encoding, queryPath("alter", name));
+				await runFile(encoding, queryPath("insert", name));
+				expect(await tables()).toEqual([name]);
+				expect(await rows(name)).toEqual(data);
+			});
+		}
+
+		test("a later insert file works on its own", async () => {
+			const many = Array.from({ length: 10_001 }, (_, i) => ({
+				id: i + 1,
+				text: "中"
+			}));
+			await importRows(name, many);
+			await runFile("GBK", queryPath("create", name));
+			await runFile("GBK", queryPath("insert", name, 2));
+			expect(await rows(name)).toEqual([{ id: 10_001, text: "中" }]);
+		});
+	});
 
 	test("the connections are closed after an import, also when it fails", async () => {
 		await run("jtp_test", [{ id: 1 }]);
