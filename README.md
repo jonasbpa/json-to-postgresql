@@ -1,104 +1,142 @@
 # json-to-postgresql
 
-## About
-A simple Bun application that generates queries for importing JSON collections into PostgreSQL.<br />
-It auto-detects column names, column types, creates the table and inserts the data into the table.
+**Turn JSON files into PostgreSQL tables.** A small Bun command-line tool that detects the columns and types in your JSON, writes the SQL for you, and can run it on your database.
 
-Only supports locally saved .json files.<br />
-Currently supported actions: `create`, `alter`, `insert`, `createAndInsert` and `alterAndInsert`.
+[![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![CI](https://github.com/jonasbpa/json-to-postgresql/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/jonasbpa/json-to-postgresql/actions/workflows/ci.yml?query=branch%3Amaster)
 
-## Usage
-### Quickstart
-First, you need to have at least one package manager installed in your machine.
-- [bun](https://bun.sh/) (preferably)
-- [npm](https://docs.npmjs.com/downloading-and-installing-node-js-and-npm)
-- [yarn](https://classic.yarnpkg.com/lang/en/docs/install)
+[Quick start](#quick-start) · [Options](#options) · [Known limits](#known-limits) · [Contribute](CONTRIBUTING.md)
 
-After making sure you have at least one installed and cloning the project, you should now download all the required dependencies using one of the below commands (according to the one you have installed), in the project's main directory.
-```Bash
-# If you have Bun installed
+Use it when you have an export, such as a collection from a document database, and want it in a table without writing the `CREATE TABLE` and `INSERT` statements by hand. Each file becomes one table. You can review the generated SQL before anything touches a database.
+
+## Quick start
+
+Install [Git](https://git-scm.com/downloads) and [Bun](https://bun.sh/docs/installation), then get the project:
+
+```sh
+git clone https://github.com/jonasbpa/json-to-postgresql.git
+cd json-to-postgresql
 bun install
-# If you have NPM installed
-npm install
-# If you have Yarn installed
-yarn install
 ```
 
-After downloading the dependencies, you're now ready to run the project.<br />
-Execute the below command in the project's main directory, changing the flags and arguments to match your needs.
-```Bash
-# Flags and arguments are used so the application knows what to do correctly
-bun start [-a action] [-r] [-i column] [-p column] [-c connection] ...COLLECTIONS
+### 1. Generate the SQL
+
+```sh
+bun start examples/users.json
 ```
 
-### Flags
-```Typescript
-export type ImportConfig = {
-    /**
-     * Path(s) of the file(s) to be imported, relative to __dirname.
-     * You can use absolute paths (i.e., `collections/table.json`), globs (i.e., `collections/*.json`) or directories (i.e., `collections/`)
-     * This is populated by the CLI arguments (which are separated by spaces).
-     */
-    filePath: Array<string>;
+[`examples/users.json`](examples/users.json) has two made-up users. The command writes two files and does not need a database:
 
-    /**
-     * Columns to be ignored from the JSON objects while auto-detecting.
-     * This will stop any listed columns from being listed upon any of the actions executed.
-     * Separated by commas.
-     * Usage: -i or --ignore
-     */
-    ignoreColumns?: Array<string>;
+- `queries/create/users.sql` creates the `users` table.
+- `queries/insert/users_1.sql` inserts the rows.
 
-    /**
-     * Defines the action that will be executed in the database.
-     * IMPORTANT: When using `alter`, the alterations can only be made to the auto-detected columns.
-     * This will not remove nor create any other columns, only update the existing ones.
-     * Usage: -a or --action
-     * Default: createAndInsert
-     */
-    action?:
-        | "create"
-        | "alter"
-        | "insert"
-        | "createAndInsert"
-        | "alterAndInsert";
+The `CREATE TABLE` query contains these columns:
 
-    /**
-     * If set to true, will replace all occurrences of data that already exist in the table.
-     * Only used when `action` is set to either insert or alterAndInsert.
-     * Whenever the flag is set, this value is true. Otherwise, it defaults to false.
-     * Usage: -r or --replace
-     * Default: false
-     */
-    shouldReplace?: boolean;
-
-    /**
-     * Defines the column supposed to be set as the primary key in the table.
-     * Only used when `action` is set to either create or createAndInsert.
-     * Usage: -p or --primary
-     * Default: id
-     */
-    primaryKey: string;
-
-    /**
-     * Defines the connection to use to execute the queries after generating them.
-     * Should only use this if you want to execute the queries automatically into the database you wish.
-     * When this is left empty, the application will only create the queries and store them inside the queries/ folder
-     * Usage: -c or --connection
-     * Example: postgresql://username:password@host:port/database
-     */
-    connString?: string;
-};
+```sql
+"id" INTEGER PRIMARY KEY,
+"name" TEXT,
+"active" BOOLEAN,
+"tags" JSONB,
+"createdAt" TIMESTAMPTZ
 ```
 
-## Changes
-- ### 3.0.1
-  - Directories and globs are now allowed in `filePath` arguments.
+### 2. Run it on a database
+
+Pass a connection string with `-c` to run the queries as well as save them. To try it with a disposable PostgreSQL in [Docker](https://docs.docker.com/get-started/get-docker/):
+
+```sh
+docker run --rm -d --name json-demo -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5499:5432 postgres:18-alpine
+```
+
+Wait a few seconds for it to start, then import the file and look at the table:
+
+```sh
+bun start -c postgresql://postgres:postgres@127.0.0.1:5499/postgres examples/users.json
+docker exec json-demo psql -U postgres -c "TABLE users"
+```
+
+The command prints `Success!` and exits about 10 seconds later, when the idle database connection closes. Remove the demo database with `docker stop json-demo`.
+
+### 3. Import your own files
+
+Put your files in `collections/`, which Git ignores, and name each one after the table you want. Read the [known limits](#known-limits) first.
+
+```sh
+bun start collections/orders.json       # one file
+bun start collections/                  # every .json file in a directory
+bun start "collections/orders_*.json"   # a glob
+```
+
+Paths are relative to the project directory. Absolute paths do not work.
+
+## Options
+
+```sh
+bun start [options] <files, directories or globs...>
+```
+
+| Option | What it does | Default |
+| --- | --- | --- |
+| `-a`, `--action <action>` | What to generate. See [actions](#actions). | `createAndInsert` |
+| `-c`, `--connection <url>` | Runs the queries on this database: `postgresql://username:password@host:port/database` | Only saves the SQL |
+| `-p`, `--primary <column>` | Primary key of the new table, and the column used to find rows that already exist | `id` |
+| `-r`, `--replace` | Updates rows that already exist. Without it, they are left as they are. | Off |
+| `-i`, `--ignore <columns>` | Columns to leave out, separated by commas: `-i password,notes` | None |
+
+### Actions
+
+| Action | Result |
+| --- | --- |
+| `create` | Creates the table if it does not exist. |
+| `insert` | Inserts the rows. With `-c`, skips JSON columns that the table does not have. |
+| `alter` | Changes the columns to the detected types. With `-c`, also adds the missing columns. It never removes a column. |
+| `createAndInsert` | `create`, then inserts every detected column. |
+| `alterAndInsert` | `alter`, then inserts every detected column. |
+
+Action names are case-sensitive. An unknown action does nothing and still prints `Success!`.
+
+### Detected types
+
+| JSON value | PostgreSQL type |
+| --- | --- |
+| Number | `INTEGER` |
+| Date and time string, such as `2026-01-15T09:30:00Z` | `TIMESTAMPTZ` |
+| Any other string | `TEXT` |
+| `true` or `false` | `BOOLEAN` |
+| Object or array | `JSONB` |
+
+## Known limits
+
+**Import only files you trust.** File names and JSON keys become part of the SQL without being escaped. Generate the SQL without `-c` and review it when you are not sure about a file.
+
+Your data needs this shape:
+
+- Each file is an array of objects, and every object has the same keys. Use `null` for an empty value, because a missing key stops the import.
+- Every file you insert has the primary key column (`id`, or the one you set with `-p`).
+- A key keeps the same type in every object. Mixed types stop the import.
+- File names use lowercase letters, digits and underscores, and start with a letter. The name becomes the table name.
+
+Some values change or get lost without an error:
+
+- **Decimals are rounded**, because every number column is an `INTEGER`. Numbers outside the `INTEGER` range (about ±2.1 billion) fail.
+- **Double quotes inside text become single quotes.**
+- **A column is left out** when all its values are `null`, `false`, `0` or an empty string.
+
+With `insert` and `alter`, existing columns are looked up in the `public` schema only.
 
 ## Planned
-- Auto-detection of Postgres table structure and constraints when not creating the table
+
+- Detection of table constraints, and more of the table structure, when not creating the table
 - Interactive config for confirming or changing types after JSON auto-detection
 - Bigint support
 - More flags (dynamic indexing, specifying types, etc.)
-- npm package & npx/bunx usage
+- npm package and npx/bunx usage
 - GUI (maybe?)
+
+## Community and contributing
+
+- [Report a bug, ask a question or suggest an idea](https://github.com/jonasbpa/json-to-postgresql/issues/new/choose).
+- Start with the [contributor guide](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md).
+- See what changed in the [changelog](CHANGELOG.md).
+
+Report vulnerabilities through the [private reporting process](SECURITY.md). json-to-postgresql is licensed under the [MIT License](LICENSE).

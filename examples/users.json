@@ -1,0 +1,16 @@
+[
+  {
+    "id": 1,
+    "name": "Ada",
+    "active": true,
+    "tags": ["admin", "editor"],
+    "createdAt": "2026-01-15T09:30:00Z"
+  },
+  {
+    "id": 2,
+    "name": "Grace",
+    "active": false,
+    "tags": [],
+    "createdAt": "2026-02-20T14:00:00Z"
+  }
+]
