@@ -1,3 +1,5 @@
+import { quoteIdentifier } from "@src/services/sql";
+
 export interface IColumn {
 	key: string;
 	type: "NULL" | "INTEGER" | "TEXT" | "BOOLEAN" | "JSONB" | "TIMESTAMPTZ";
@@ -18,12 +20,16 @@ export class Column {
 	size?: number;
 	primary?: boolean;
 
+	get quotedKey(): string {
+		return quoteIdentifier(this.key);
+	}
+
 	get getCreateString(): string {
-		return `"${this.key}" ${this.type}${this.getPrimary}`;
+		return `${this.quotedKey} ${this.type}${this.getPrimary}`;
 	}
 
 	get getReplaceString(): string {
-		return `ALTER COLUMN "${this.key}" TYPE ${this.type}`;
+		return `ALTER COLUMN ${this.quotedKey} TYPE ${this.type}`;
 	}
 
 	get getPrimary(): string {

@@ -3,6 +3,7 @@ import { readdir } from "node:fs/promises";
 import { Column } from "@src/types/Column";
 import { ImportConfig } from "@src/types/ImportConfig";
 import { DatabaseService } from "@src/services/DatabaseService";
+import { quoteIdentifier, quoteLiteral } from "@src/services/sql";
 import { BunFile, Glob } from "bun";
 
 export class ImportService {
@@ -15,16 +16,17 @@ export class ImportService {
 
 	async exec() {
 		for (const file of await this.getAllFiles()) {
-			const tableName = path.parse(file.name!).name;
+			const fileName = path.parse(file.name!).name;
+			const tableName = ImportService.getTableName(fileName);
 			const content = await file.json();
 			const columns = this.generateColumns(content);
 
 			if (this.config.action?.startsWith("create")) {
-				await this.createTable(tableName, columns);
+				await this.createTable(fileName, tableName, columns);
 			}
 
 			if (this.config.action?.startsWith("alter")) {
-				await this.alterTable(tableName, columns);
+				await this.alterTable(fileName, tableName, columns);
 			}
 
 			if (
@@ -42,6 +44,7 @@ export class ImportService {
 					const chunk = content.slice(i, i + chunkSize);
 					const chunkIndex = Math.floor(i / chunkSize) + 1;
 					await this.insertRows(
+						fileName,
 						tableName,
 						insertColumns,
 						chunk,
@@ -137,16 +140,24 @@ export class ImportService {
 		return files;
 	}
 
-	private createTable = async (tableName: string, columns: Array<Column>) => {
+	private createTable = async (
+		fileName: string,
+		tableName: string,
+		columns: Array<Column>
+	) => {
 		const query = ImportService.createTableQuery(tableName, columns);
 		await Bun.write(
-			path.join(__dirname, `../../queries/create/${tableName}.sql`),
+			path.join(__dirname, `../../queries/create/${fileName}.sql`),
 			query
 		);
 		if (this.databaseService) await this.databaseService.query(query);
 	};
 
-	private alterTable = async (tableName: string, columns: Array<Column>) => {
+	private alterTable = async (
+		fileName: string,
+		tableName: string,
+		columns: Array<Column>
+	) => {
 		const existingColumnNames = this.databaseService
 			? await this.databaseService.getTableColumns(tableName)
 			: [];
@@ -156,21 +167,21 @@ export class ImportService {
 			existingColumnNames
 		);
 		await Bun.write(
-			path.join(__dirname, `../../queries/alter/${tableName}.sql`),
+			path.join(__dirname, `../../queries/alter/${fileName}.sql`),
 			query
 		);
 		if (this.databaseService) await this.databaseService.query(query);
 	};
 
 	private insertRows = async (
+		fileName: string,
 		tableName: string,
 		columns: Array<Column>,
 		content: Array<object>,
 		chunkIndex: number
 	) => {
-		const columnNames = columns.map((x) => x.key);
 		const query =
-			`INSERT INTO ${tableName}(${columnNames.map((x) => `"${x}"`).join(", ")})  ` +
+			`INSERT INTO ${quoteIdentifier(tableName)}(${columns.map((x) => x.quotedKey).join(", ")}) ` +
 			`VALUES ${this.getInsertsFromContent(content, columns)}\n` +
 			`ON CONFLICT (${ImportService.getPrimaryKeysNames(columns)}) ` +
 			(this.config.shouldReplace
@@ -180,15 +191,22 @@ export class ImportService {
 		await Bun.write(
 			path.join(
 				__dirname,
-				`../../queries/insert/${tableName}_${chunkIndex}.sql`
+				`../../queries/insert/${fileName}_${chunkIndex}.sql`
 			),
 			query
 		);
 		if (this.databaseService) await this.databaseService.query(query);
 	};
 
+	/**
+	 * Table names are quoted, but stay lower case like the unquoted names PostgreSQL folds:
+	 * `Users.json` is the table `users`.
+	 */
+	static getTableName = (fileName: string) =>
+		fileName.replace(/[A-Z]/g, (x) => x.toLowerCase());
+
 	static createTableQuery = (tableName: string, columns: Array<Column>) => {
-		return `CREATE TABLE IF NOT EXISTS ${tableName}
+		return `CREATE TABLE IF NOT EXISTS ${quoteIdentifier(tableName)}
 				(
 					${columns.map((x) => x.getCreateString).join(",\n")}
 				) USING HEAP;`;
@@ -211,11 +229,14 @@ export class ImportService {
 							.filter(
 								(col) => !existingColumnNames.includes(col.key)
 							)
-							.map((col) => `ADD COLUMN "${col.key}" ${col.type}`)
+							.map(
+								(col) =>
+									`ADD COLUMN ${col.quotedKey} ${col.type}`
+							)
 					]
 				: columns.map((col) => col.getReplaceString);
 
-		return `ALTER TABLE IF EXISTS ${tableName}\n\t${parts.join(",\n\t")};`;
+		return `ALTER TABLE IF EXISTS ${quoteIdentifier(tableName)}\n\t${parts.join(",\n\t")};`;
 	};
 
 	private generateColumns = (content: Array<object>): Array<Column> => {
@@ -288,30 +309,29 @@ export class ImportService {
 	static getReplacers = (columns: Array<Column>) =>
 		columns
 			.filter((x) => !x.primary)
-			.map((x) => `"${x.key}" = EXCLUDED."${x.key}"`)
+			.map((x) => `${x.quotedKey} = EXCLUDED.${x.quotedKey}`)
 			.join(", ");
 
 	static getPrimaryKeysNames = (columns: Array<Column>) =>
 		columns
 			.filter((x) => x.primary)
-			.map((x) => `"${x.key}"`)
+			.map((x) => x.quotedKey)
 			.join(", ");
 
-	static getRowColumnValue = (row: any, column: Column) => {
-		const stringed = JSON.stringify(row[column.key]);
-		if (stringed === "null") return stringed;
-		switch (column.type) {
-			case "INTEGER":
-			case "BOOLEAN":
-			case "TIMESTAMPTZ":
-				return stringed.replace(/"/g, "'");
-			case "TEXT":
-				return `E${stringed.replace(/'/g, "\\'").replace(/"/g, "'")}`;
-			case "JSONB":
-				return `'${stringed.replace(/'/g, "''")}'`;
-			case "NULL":
-				throw new Error("NULL COLUMN");
-		}
+	static getRowColumnValue = (row: any, column: Column): string => {
+		// A key such as "constructor" must not be read from the prototype
+		const value = Object.prototype.hasOwnProperty.call(row, column.key)
+			? row[column.key]
+			: null;
+		if (value === null) return "NULL";
+		if (column.type === "JSONB") return quoteLiteral(JSON.stringify(value));
+		if (typeof value === "string") return quoteLiteral(value);
+		// PostgreSQL would convert it to text without an error
+		if (column.type === "TEXT")
+			throw new Error(
+				`DIFFERING TYPES FROM KEY ${column.key}: ${column.type} & ${typeof value} -> ${JSON.stringify(row)}`
+			);
+		return String(value);
 	};
 
 	private checkColumnPrimary = (columnName: string): boolean =>
