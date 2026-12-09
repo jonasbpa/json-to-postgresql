@@ -12,7 +12,7 @@ export class DatabaseService {
 	async query(query: string) {
 		const client = await this.connection.connect();
 		try {
-			return client.query(query);
+			return await client.query(query);
 		} finally {
 			client.release();
 		}
@@ -31,5 +31,9 @@ export class DatabaseService {
 		} finally {
 			client.release();
 		}
+	}
+
+	close() {
+		return this.connection.end();
 	}
 }

@@ -15,6 +15,14 @@ export class ImportService {
 	}
 
 	async exec() {
+		try {
+			await this.importFiles();
+		} finally {
+			await this.databaseService?.close();
+		}
+	}
+
+	private async importFiles() {
 		for (const file of await this.getAllFiles()) {
 			const fileName = path.parse(file.name!).name;
 			const tableName = ImportService.getTableName(fileName);
