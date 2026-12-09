@@ -2,6 +2,7 @@ import {
 	afterAll,
 	afterEach,
 	beforeAll,
+	beforeEach,
 	describe,
 	expect,
 	test
@@ -308,6 +309,72 @@ describe.skipIf(!serverUrl)("PostgreSQL", () => {
 			await runFile("GBK", queryPath("create", name));
 			await runFile("GBK", queryPath("insert", name, 2));
 			expect(await rows(name)).toEqual([{ id: 10_001, text: "中" }]);
+		});
+	});
+
+	describe("tables outside the public schema", () => {
+		const withSearchPath = (searchPath: string) => {
+			const url = new URL(connString);
+			url.searchParams.set("options", `-csearch_path=${searchPath}`);
+			return { connString: url.toString() };
+		};
+		const appRows = async () =>
+			(await db.query("SELECT id, v::text FROM app.jtp_test ORDER BY id"))
+				.rows;
+
+		beforeEach(async () => {
+			await db.query("CREATE SCHEMA app");
+		});
+		afterEach(async () => {
+			await db.query("DROP SCHEMA app CASCADE");
+		});
+
+		test("alter keeps the decimals already in the table", async () => {
+			const config = withSearchPath("app");
+			await run("jtp_test", [{ id: 1, v: 1.5 }], config);
+			await run("jtp_test", [{ id: 2, v: 3 }], {
+				...config,
+				action: "alterAndInsert"
+			});
+			expect(await appRows()).toEqual([
+				{ id: 1, v: "1.5" },
+				{ id: 2, v: "3" }
+			]);
+		});
+
+		test("the first table in the search path is the one that is read", async () => {
+			await db.query(
+				`CREATE TABLE public.jtp_test(id int PRIMARY KEY, v int, other text);
+				CREATE TABLE app.jtp_test(id int PRIMARY KEY, v numeric);
+				INSERT INTO app.jtp_test VALUES (1, 1.5);`
+			);
+			const config = withSearchPath("app,public");
+			await run("jtp_test", [{ id: 2, v: 3 }], {
+				...config,
+				action: "alterAndInsert"
+			});
+			await run("jtp_test", [{ id: 3, v: 4, other: "x" }], {
+				...config,
+				action: "insert"
+			});
+			expect(await appRows()).toEqual([
+				{ id: 1, v: "1.5" },
+				{ id: 2, v: "3" },
+				{ id: 3, v: "4" }
+			]);
+			expect(await rows("jtp_test")).toEqual([]);
+		});
+
+		test("a table outside the search path is not read", async () => {
+			await db.query(
+				`CREATE TABLE app.jtp_test(id int PRIMARY KEY, v numeric);
+				CREATE TABLE public.jtp_test(id int PRIMARY KEY);`
+			);
+			await run("jtp_test", [{ id: 1, v: 3 }], {
+				action: "alterAndInsert"
+			});
+			expect(await appRows()).toEqual([]);
+			expect(await rows("jtp_test")).toEqual([{ id: 1, v: 3 }]);
 		});
 	});
 

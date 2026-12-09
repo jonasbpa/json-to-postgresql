@@ -17,6 +17,7 @@ Versions follow `package.json`. They have no Git tags or GitHub releases, so the
 - Table names are quoted. Mixed-case file names still give lower-case tables (`Users.json` is `users`), and dashes, spaces and reserved words now work. **A dot is now part of the name:** `sales.orders.json` creates the table `"sales.orders"`, not `orders` in the schema `sales`.
 - Whole numbers that JavaScript cannot read exactly stop the import. They could be changed without an error when the column was not an `INTEGER`.
 - `alter` with a connection no longer changes a number column to a narrower type, which rounded the decimals in the table.
+- `insert` and `alter` look up the table through the `search_path` of the connection. They only looked in the `public` schema.
 
 **Fixed**
 

@@ -135,7 +135,7 @@ Some values need attention:
 
 `alter` does not change an existing column when the file only has `null`, `false`, `0` or empty text for it. PostgreSQL refuses to change a `TEXT` column to another type on its own, even an empty one. Change or drop it yourself first. Without `-c`, `alter` cannot see the current types, so check the file before you run it: changing a column with decimals to `INTEGER` rounds them.
 
-With `insert` and `alter`, existing columns are looked up in the `public` schema only.
+Tables are found and created through the `search_path` of the connection, which is usually the `public` schema.
 
 ## Planned
 

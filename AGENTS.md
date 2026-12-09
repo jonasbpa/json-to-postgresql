@@ -23,7 +23,7 @@ Run `bun test` directly, not through a package script: scripts pick the older Bu
 
 - `src/index.ts`: parses the flags with Commander and builds an `ImportConfig`.
 - `src/services/ImportService.ts`: finds the files, detects columns from every row, builds the SQL, writes it to `queries/{create,alter,insert}/` and runs it when there is a connection.
-- `src/services/DatabaseService.ts`: `pg` pool, runs queries and reads the column names and types from the `public` schema.
+- `src/services/DatabaseService.ts`: `pg` pool, runs queries and reads the column names and types of the table that the `search_path` gives.
 - `src/services/sql.ts`: quotes names and values. Every name and value in a query goes through it.
 - `src/types/Column.ts`: a detected column and its SQL fragments.
 - `src/types/ImportConfig.ts`: the options and what each one does.
