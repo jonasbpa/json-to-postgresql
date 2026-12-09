@@ -11,14 +11,15 @@ Use it when you have an export, such as a collection from a document database, a
 
 ## Quick start
 
-Install [Bun](https://bun.sh/docs/installation). **Available after the first npm release.** Run from the folder where you want the `queries/` output.
+Install [Bun](https://bun.sh/docs/installation). **The `bunx` command will be available after the first npm release.**
 
 ```sh
 bunx json-to-postgresql data.json
+bunx json-to-postgresql data.json | psql -v ON_ERROR_STOP=1 -d "$DATABASE_URL"
 bunx json-to-postgresql data.json -c "$DATABASE_URL"
 ```
 
-The first command saves SQL. The second also runs it on PostgreSQL. Input paths can be absolute or relative to your current folder. Use quotes around paths with spaces and globs you want the CLI to expand.
+By default the CLI writes SQL to stdout and messages to stderr. Pipe the SQL to `psql` or use `-c` to run it directly. Input and output paths can be absolute or relative to your current folder. Use quotes around paths with spaces and globs you want the CLI to expand.
 
 ### Run from a clone
 
@@ -33,10 +34,11 @@ bun install
 #### 1. Generate the SQL
 
 ```sh
-bun start examples/users.json
+bun start examples/users.json -o users.sql
+bun start examples/users.json -d queries
 ```
 
-[`examples/users.json`](examples/users.json) has two made-up users. The command writes two files and does not need a database:
+[`examples/users.json`](examples/users.json) has two made-up users. `-o` saves one script. `-d queries` writes separate files under `queries/`.
 
 - `queries/create/users.sql` creates the `users` table.
 - `queries/insert/users_1.sql` inserts the rows.
@@ -55,7 +57,7 @@ The `CREATE TABLE` query contains these columns:
 
 #### 2. Run it on a database
 
-Pass a connection string with `-c` to run the queries as well as save them. To try it with a disposable PostgreSQL in [Docker](https://docs.docker.com/get-started/get-docker/):
+Pass a connection string with `-c` to run the queries without printing SQL. Add `-o` or `-d` to save the queries too. To try it with a disposable PostgreSQL in [Docker](https://docs.docker.com/get-started/get-docker/):
 
 ```sh
 docker run --rm -d --name json-demo -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5499:5432 postgres:18-alpine
@@ -65,7 +67,7 @@ Wait a few seconds for it to start, then import the file and look at the table:
 
 ```sh
 bun start -c postgresql://postgres:postgres@127.0.0.1:5499/postgres examples/users.json
-docker exec json-demo psql -U postgres -c "TABLE users"
+docker exec json-demo psql -v ON_ERROR_STOP=1 -U postgres -c "TABLE users"
 ```
 
 Remove the demo database with `docker stop json-demo`.
@@ -92,10 +94,14 @@ bunx json-to-postgresql [options] <files, directories or globs...>
 | Option | What it does | Default |
 | --- | --- | --- |
 | `-a`, `--action <action>` | What to generate. See [actions](#actions). | `createAndInsert` |
-| `-c`, `--connection <url>` | Runs the queries on this database: `postgresql://username:password@host:port/database` | Only saves the SQL |
+| `-c`, `--connection <url>` | Runs the queries on this database. Add `-o` or `-d` to also save them. | No connection |
+| `-o`, `--output <file>` | Replaces the file with one SQL script after the export succeeds. | Off |
+| `-d`, `--out-dir <folder>` | Saves individual queries in `create/`, `alter/` and `insert/` under this folder. | Off |
 | `-p`, `--primary <column>` | Primary key of the new table, and the column used to find rows that already exist | `id` |
 | `-r`, `--replace` | Updates rows that already exist. Without it, they are left as they are. | Off |
 | `-i`, `--ignore <columns>` | Columns to leave out, separated by commas: `-i password,notes` | None |
+
+Choose one of `-o` and `-d`. With neither, SQL goes to stdout unless you supplied `-c`.
 
 ### Actions
 
@@ -129,19 +135,22 @@ The table is named after the file, with the letters A to Z in lower case: `Users
 
 ### Running the saved files
 
-Run the files whole, and make `psql` stop at the first error:
+Run the files whole, and make `psql` stop at the first error.
 
 ```sh
+psql -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -f users.sql
 psql -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -f queries/create/users.sql -f queries/insert/users_1.sql
 ```
 
-**Keep `ON_ERROR_STOP=1`, above all when you run create and insert in one transaction.** Each file starts with a line that sets the encoding to UTF-8, and the quoting depends on it. That line has no effect after an error in the same transaction, and a hostile file can cause such an error. Without `ON_ERROR_STOP=1`, `psql` keeps reading. If its own encoding is not UTF-8, it could then run parts of the file as SQL or as commands on your computer.
+Stdout and `-o` already put the import in a transaction. Use plain `psql` with `ON_ERROR_STOP=1`. With `psql -1 -f -`, a producer killed during a pipe can leave part of the import behind because `psql` commits its own transaction when the pipe ends. The individual `-d` files can be run separately and have no shared transaction.
 
-Do not pass the content of a file to `psql -c`. The encoding line comes too late there, and text can be stored wrongly.
+Each script starts with `SET client_encoding = 'UTF8';`. This version writes ASCII SQL with PostgreSQL escapes for characters outside ASCII, so file names, keys and values remain data even if the encoding setting rolls back. Regenerate SQL files from earlier versions before running them.
 
 ## Known limits
 
-File names, JSON keys and values are quoted in the SQL, so they are stored as data and not run. When you run the saved files yourself, this depends on [how you run them](#running-the-saved-files). A file still decides which table and columns are created or changed, and `-r` overwrites rows. Generate the SQL without `-c` and review it when you are not sure about a file.
+A file still decides which table and columns are created or changed, and `-r` overwrites rows. Generate and review the SQL when you are unsure about a file.
+
+The CLI reads each JSON input in full and keeps the parsed inputs in memory to determine the column types and validate a whole script before exporting. It generates and writes SQL one chunk at a time.
 
 Your data needs this shape:
 
@@ -161,7 +170,7 @@ Some values need attention:
 
 Tables are found and created through the `search_path` of the connection, which is usually the `public` schema.
 
-After a successful insert, the tool removes unused numbered insert files it can verify it generated for that input file name. Older files without the verification marker and files you edit or rename are kept.
+With `-d`, a successful insert removes unused numbered insert files it can verify it generated for that input file name. Older files without the verification marker and files you edit or rename are kept.
 
 ## Planned
 

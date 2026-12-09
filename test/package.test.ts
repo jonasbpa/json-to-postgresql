@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "pg";
@@ -53,6 +53,7 @@ test("the tarball contains only runtime files, a README and the MIT license", ()
 		"package/src/services/DatabaseService.ts",
 		"package/src/services/ImportService.ts",
 		"package/src/services/insertFiles.ts",
+		"package/src/services/output.ts",
 		"package/src/services/sql.ts",
 		"package/src/types/Column.ts",
 		"package/src/types/ImportConfig.ts"
@@ -81,6 +82,7 @@ test("bunx rejects an invalid action before writing any SQL", async () => {
 		"Allowed choices are create, alter, insert, createAndInsert, alterAndInsert"
 	);
 	expect(stdout).not.toContain("Success!");
+	expect(stdout).toBe("");
 	expect(
 		await Bun.file(
 			path.join(caller, "queries/create/invalid_action.sql")
@@ -106,15 +108,24 @@ test("bunx imports relative and absolute files, directories and globs from the c
 	for (const [file] of inputs)
 		await Bun.write(path.resolve(caller, file), '[{"id":1}]');
 
-	const { stdout } = bunx(inputs.map(([, arg]) => arg));
-	expect(stdout).toContain("Success!");
+	const args = inputs.map(([, arg]) => arg);
+	const { stdout, stderr } = bunx(args);
+	expect(stderr).toContain("Success!");
+	expect(stdout).toStartWith("SET client_encoding = 'UTF8';\nBEGIN;\n");
+	expect(stdout).toEndWith("COMMIT;\n");
+	expect(stdout).not.toContain("Success!");
+	expect(await readdir(caller)).not.toContain("queries");
+	await Bun.write(path.join(caller, "all.sql"), "old contents\n");
+	expect(bunx([...args, "-o", "all.sql"]).stdout).toBe("");
+	expect(await Bun.file(path.join(caller, "all.sql")).text()).toBe(stdout);
+	expect(bunx([...args, "-d", "batch sql"]).stdout).toBe("");
 	for (const [file] of inputs) {
 		const { name } = path.parse(file);
 		const create = Bun.file(
-			path.join(caller, "queries", "create", `${name}.sql`)
+			path.join(caller, "batch sql", "create", `${name}.sql`)
 		);
 		const insert = Bun.file(
-			path.join(caller, "queries", "insert", `${name}_1.sql`)
+			path.join(caller, "batch sql", "insert", `${name}_1.sql`)
 		);
 		expect(await create.text()).toContain(
 			`CREATE TABLE IF NOT EXISTS "${name}"`
@@ -124,6 +135,53 @@ test("bunx imports relative and absolute files, directories and globs from the c
 		);
 	}
 }, 60_000);
+
+test("preflight rejects invalid later SQL without stdout or replacing a file", async () => {
+	const first = "preflight_ok.json";
+	const last = "preflight_bad.json";
+	const output = "previous.sql";
+	await Bun.write(path.join(caller, first), '[{"id":1}]');
+	await Bun.write(path.join(caller, last), '[{"id":1,"text":"\\u0000"}]');
+	await Bun.write(path.join(caller, output), "previous contents\n");
+	const stream = bunx([first, last], 1);
+	expect(stream.stdout).toBe("");
+	expect(stream.stderr).toContain("cannot be stored");
+	expect(bunx([first, last, "-o", output], 1).stdout).toBe("");
+	expect(await Bun.file(path.join(caller, output)).text()).toBe(
+		"previous contents\n"
+	);
+	const conflict = bunx([first, "-o", output, "-d", "conflict"], 1);
+	expect(conflict.stdout).toBe("");
+	expect(conflict.stderr).toContain("cannot be used with option");
+}, 60_000);
+
+test("the installed CLI stops quietly when its downstream reader closes", async () => {
+	bunx(["--help"]);
+	const input = "short_reader.json";
+	const rows = Array.from({ length: 30_000 }, (_, index) => ({
+		id: index + 1,
+		text: "sample".repeat(24)
+	}));
+	await Bun.write(path.join(caller, input), JSON.stringify(rows));
+	const child = Bun.spawn(
+		[process.execPath, "x", "--package", archive, packageName, input],
+		{
+			cwd: caller,
+			stdout: "pipe",
+			stderr: "pipe"
+		}
+	);
+	const reader = child.stdout.getReader();
+	const stderr = Bun.readableStreamToText(child.stderr);
+	try {
+		expect((await reader.read()).done).toBe(false);
+		await reader.cancel();
+		expect(await child.exited).toBe(0);
+		expect(await stderr).toBe("");
+	} finally {
+		child.kill();
+	}
+}, 15_000);
 
 const serverUrl = process.env.TEST_DATABASE_URL;
 test.skipIf(!serverUrl)(
@@ -135,7 +193,28 @@ test.skipIf(!serverUrl)(
 		const db = new Client({ connectionString: serverUrl });
 		await db.connect();
 		try {
-			expect(bunx([file, "-c", serverUrl!]).stdout).toContain("Success!");
+			const imported = bunx([file, "-c", serverUrl!]);
+			expect(imported.stdout).toBe("");
+			expect(imported.stderr).toContain("Success!");
+			expect(
+				bunx([file, "-c", serverUrl!, "-o", "connected.sql"]).stdout
+			).toBe("");
+			expect(
+				await Bun.file(path.join(caller, "connected.sql")).text()
+			).toEndWith("COMMIT;\n");
+			expect(
+				bunx([file, "-c", serverUrl!, "-d", "connected batch"]).stdout
+			).toBe("");
+			expect(
+				await Bun.file(
+					path.join(
+						caller,
+						"connected batch",
+						"insert",
+						`${table}_1.sql`
+					)
+				).exists()
+			).toBe(true);
 			expect((await db.query(`SELECT * FROM "${table}"`)).rows).toEqual([
 				{ id: 1, label: "edição" }
 			]);

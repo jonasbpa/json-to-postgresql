@@ -57,6 +57,8 @@ jobs:
       # The README quick start, through the command line.
       - name: Import the example
         run: |
+          set -o pipefail
+          bun start examples/users.json | psql -v ON_ERROR_STOP=1 -d "$DATABASE_URL"
           bun start -c "$DATABASE_URL" examples/users.json
           rows=$(psql "$DATABASE_URL" -Atc 'SELECT id, name, active, tags FROM users ORDER BY id')
           echo "$rows"

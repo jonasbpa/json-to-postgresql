@@ -5,7 +5,8 @@ import { Column, ColumnType } from "../types/Column";
 import { ImportConfig } from "../types/ImportConfig";
 import { DatabaseService } from "./DatabaseService";
 import { markInsertFile, removeStaleInsertFiles } from "./insertFiles";
-import { FILE_HEADER, quoteIdentifier, quoteLiteral } from "./sql";
+import { writeScript, writeScriptFile, writeStdout } from "./output";
+import { FILE_HEADER, quoteIdentifier, quoteJson, quoteLiteral } from "./sql";
 
 /** Number types from narrow to wide. A column is only ever changed to a wider one. */
 const NUMBER_TYPES = [
@@ -17,11 +18,18 @@ const NUMBER_TYPES = [
 	"double precision"
 ];
 const numberRank = (type: string) => NUMBER_TYPES.indexOf(type.toLowerCase());
+const CHUNK_SIZE = 10_000;
+
+type Input = {
+	fileName: string;
+	tableName: string;
+	content: object[];
+	columns: Column[];
+};
 
 export class ImportService {
 	private readonly databaseService?: DatabaseService;
 	private readonly cwd = process.cwd();
-	private readonly queriesPath = path.join(this.cwd, "queries");
 
 	constructor(private readonly config: ImportConfig) {
 		if (config.connString)
@@ -30,55 +38,151 @@ export class ImportService {
 
 	async exec() {
 		try {
-			await this.importFiles();
+			const inputs = await this.prepareInputs();
+			const { outDir, outputFile } = this.config;
+			if (this.config.action === "insert" && !this.databaseService)
+				console.warn(
+					"Warning: No connection string provided. Using all detected columns for inserts."
+				);
+
+			if (outDir) {
+				await this.importFiles(
+					inputs,
+					undefined,
+					path.resolve(this.cwd, outDir)
+				);
+			} else if (outputFile || !this.databaseService) {
+				// Validate all local SQL before writing the first byte. Reuse the parsed input
+				// and discard each query so the output never accumulates in memory.
+				if (!this.databaseService)
+					for (const input of inputs)
+						for await (const query of this.queries(input)) {
+							void query;
+						}
+
+				const run = (write: (sql: string) => Promise<void>) =>
+					this.importFiles(inputs, write);
+				if (outputFile)
+					await writeScriptFile(
+						path.resolve(this.cwd, outputFile),
+						run
+					);
+				else await writeScript(writeStdout, run);
+			} else {
+				await this.importFiles(inputs);
+			}
 		} finally {
 			await this.databaseService?.close();
 		}
 	}
 
-	private async importFiles() {
+	private async prepareInputs(): Promise<Input[]> {
+		const inputs: Input[] = [];
 		for (const file of await this.getAllFiles()) {
 			const fileName = path.parse(file.name!).name;
 			const tableName = ImportService.getTableName(fileName);
-			const content = await file.json();
-			const columns = this.generateColumns(content);
-
-			if (this.config.action?.startsWith("create")) {
-				await this.createTable(fileName, tableName, columns);
-			}
-
-			if (this.config.action?.startsWith("alter")) {
-				await this.alterTable(fileName, tableName, columns);
-			}
-
+			const content: unknown = await file.json();
 			if (
-				this.config.action === "insert" ||
-				this.config.action?.endsWith("Insert")
-			) {
-				// For pure insert (no create/alter), filter to only columns that exist in the DB
-				const insertColumns =
-					this.config.action === "insert"
-						? await this.filterToExistingColumns(tableName, columns)
-						: columns;
+				!Array.isArray(content) ||
+				content.some(
+					(row) =>
+						!row || typeof row !== "object" || Array.isArray(row)
+				)
+			)
+				throw new Error(
+					`${JSON.stringify(fileName)}: expected an array of objects.`
+				);
+			inputs.push({
+				fileName,
+				tableName,
+				content,
+				columns: this.generateColumns(content)
+			});
+		}
+		if (inputs.length === 0)
+			throw new Error("No JSON files matched the input paths.");
+		return inputs;
+	}
 
-				const chunkSize = 10_000;
-				for (let i = 0; i < content.length; i += chunkSize) {
-					const chunk = content.slice(i, i + chunkSize);
-					const chunkIndex = Math.floor(i / chunkSize) + 1;
-					await this.insertRows(
-						fileName,
-						tableName,
-						insertColumns,
-						chunk,
-						chunkIndex
+	private get shouldInsert() {
+		return (
+			this.config.action === "insert" ||
+			this.config.action?.endsWith("Insert")
+		);
+	}
+
+	private async importFiles(
+		inputs: Input[],
+		write?: (sql: string) => Promise<void>,
+		outDir?: string
+	) {
+		for (const input of inputs) {
+			for await (const { filePath, query } of this.queries(input)) {
+				if (outDir) {
+					const sql = `${FILE_HEADER}${query}\n`;
+					await Bun.write(
+						path.join(outDir, filePath),
+						filePath.startsWith("insert/")
+							? markInsertFile(path.basename(filePath), sql)
+							: sql
 					);
 				}
-				await removeStaleInsertFiles(
-					this.queriesPath,
-					fileName,
-					Math.ceil(content.length / chunkSize)
-				);
+				if (write) await write(`${query}\n`);
+				if (this.databaseService)
+					await this.databaseService.query(query);
 			}
+			if (outDir && this.shouldInsert)
+				await removeStaleInsertFiles(
+					outDir,
+					input.fileName,
+					Math.ceil(input.content.length / CHUNK_SIZE)
+				);
+		}
+	}
+
+	private async *queries({ fileName, tableName, columns, content }: Input) {
+		if (this.config.action?.startsWith("create"))
+			yield {
+				filePath: `create/${fileName}.sql`,
+				query: ImportService.createTableQuery(tableName, columns)
+			};
+		if (this.config.action?.startsWith("alter")) {
+			const existingColumns =
+				await this.databaseService?.getTableColumns(tableName);
+			yield {
+				filePath: `alter/${fileName}.sql`,
+				query: ImportService.alterTableQuery(
+					tableName,
+					columns,
+					existingColumns
+				)
+			};
+		}
+		if (!this.shouldInsert || content.length === 0) return;
+
+		// For pure insert (no create/alter), filter to only columns that exist in the DB.
+		const insertColumns =
+			this.config.action === "insert"
+				? await this.filterToExistingColumns(tableName, columns)
+				: columns;
+		const keys = ImportService.getPrimaryKeysNames(insertColumns);
+		if (!keys)
+			throw new Error(
+				`${JSON.stringify(fileName)}: cannot insert without primary key column ${JSON.stringify(this.config.primaryKey)}.`
+			);
+		const replacements =
+			this.config.shouldReplace &&
+			ImportService.getReplacers(insertColumns);
+		for (let i = 0; i < content.length; i += CHUNK_SIZE) {
+			const chunk = content.slice(i, i + CHUNK_SIZE);
+			const chunkIndex = Math.floor(i / CHUNK_SIZE) + 1;
+			yield {
+				filePath: `insert/${fileName}_${chunkIndex}.sql`,
+				query:
+					`INSERT INTO ${quoteIdentifier(tableName)}(${insertColumns.map((x) => x.quotedKey).join(", ")}) ` +
+					`VALUES ${this.getInsertsFromContent(chunk, insertColumns)}\n` +
+					`ON CONFLICT (${keys}) ${replacements ? `DO UPDATE SET ${replacements}` : "DO NOTHING"};`
+			};
 		}
 	}
 
@@ -86,12 +190,7 @@ export class ImportService {
 		tableName: string,
 		columns: Array<Column>
 	): Promise<Array<Column>> => {
-		if (!this.databaseService) {
-			console.warn(
-				`Warning: No connection string provided. Cannot detect existing columns for table "${tableName}". Using all detected columns.`
-			);
-			return columns;
-		}
+		if (!this.databaseService) return columns;
 
 		const existingColumns =
 			await this.databaseService.getTableColumns(tableName);
@@ -106,7 +205,7 @@ export class ImportService {
 		const ignored = columns.filter((col) => !existingColumns.has(col.key));
 
 		if (ignored.length > 0) {
-			console.log(
+			console.warn(
 				`Ignoring columns not found in table "${tableName}": ${ignored.map((c) => c.key).join(", ")}`
 			);
 		}
@@ -164,61 +263,6 @@ export class ImportService {
 
 		return files;
 	}
-
-	/** Saves a query under `queries/` and runs it when there is a connection. */
-	private saveAndRun = async (filePath: string, query: string) => {
-		const sql = `${FILE_HEADER}${query}\n`;
-		await Bun.write(
-			path.join(this.queriesPath, filePath),
-			filePath.startsWith("insert/")
-				? markInsertFile(path.basename(filePath), sql)
-				: sql
-		);
-		// The driver always uses UTF-8, so the query does not need the header
-		if (this.databaseService) await this.databaseService.query(query);
-	};
-
-	private createTable = async (
-		fileName: string,
-		tableName: string,
-		columns: Array<Column>
-	) => {
-		const query = ImportService.createTableQuery(tableName, columns);
-		await this.saveAndRun(`create/${fileName}.sql`, query);
-	};
-
-	private alterTable = async (
-		fileName: string,
-		tableName: string,
-		columns: Array<Column>
-	) => {
-		const existingColumns =
-			await this.databaseService?.getTableColumns(tableName);
-		const query = ImportService.alterTableQuery(
-			tableName,
-			columns,
-			existingColumns
-		);
-		await this.saveAndRun(`alter/${fileName}.sql`, query);
-	};
-
-	private insertRows = async (
-		fileName: string,
-		tableName: string,
-		columns: Array<Column>,
-		content: Array<object>,
-		chunkIndex: number
-	) => {
-		const query =
-			`INSERT INTO ${quoteIdentifier(tableName)}(${columns.map((x) => x.quotedKey).join(", ")}) ` +
-			`VALUES ${this.getInsertsFromContent(content, columns)}\n` +
-			`ON CONFLICT (${ImportService.getPrimaryKeysNames(columns)}) ` +
-			(this.config.shouldReplace
-				? `DO UPDATE SET ` + ImportService.getReplacers(columns)
-				: "DO NOTHING") +
-			`;`;
-		await this.saveAndRun(`insert/${fileName}_${chunkIndex}.sql`, query);
-	};
 
 	/**
 	 * Table names are quoted, but stay lower case like the unquoted names PostgreSQL folds:
@@ -381,7 +425,7 @@ export class ImportService {
 			? row[column.key]
 			: null;
 		if (value === null) return "NULL";
-		if (column.type === "JSONB") return quoteLiteral(JSON.stringify(value));
+		if (column.type === "JSONB") return quoteJson(value);
 		if (typeof value === "string") return quoteLiteral(value);
 		// PostgreSQL would convert it to text without an error
 		if (column.type === "TEXT")

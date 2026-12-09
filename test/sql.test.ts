@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { ImportService } from "@src/services/ImportService";
+import { writeScript } from "@src/services/output";
 import { Column } from "@src/types/Column";
 import {
 	importRows,
@@ -134,7 +135,13 @@ describe("values", () => {
 	test("text PostgreSQL cannot store is refused", () => {
 		for (const bad of ["a\u0000b", "a\ud800b"])
 			expect(() => literal(bad, "TEXT")).toThrow("cannot be stored");
-		expect(literal("😀", "TEXT")).toBe("'😀'");
+		expect(literal("😀", "TEXT")).toBe("E'\\U0001f600'");
+		expect(() => literal({ child: ["\u0000"] }, "JSONB")).toThrow(
+			"cannot be stored"
+		);
+		expect(() => literal({ "\ud800": 1 }, "JSONB")).toThrow(
+			"cannot be stored"
+		);
 	});
 
 	test("a number or boolean in a text column is refused", () => {
@@ -230,6 +237,22 @@ describe("detected types", () => {
 });
 
 describe("saved files", () => {
+	test("a handled error writes ROLLBACK after the last successful statement", async () => {
+		const chunks: string[] = [];
+		await expect(
+			writeScript(
+				async (chunk) => {
+					chunks.push(chunk);
+				},
+				async (write) => {
+					await write("SELECT 1;\n");
+					throw new Error("write failed");
+				}
+			)
+		).rejects.toThrow("write failed");
+		expect(chunks.join("")).toBe(`${HEADER}BEGIN;\nSELECT 1;\nROLLBACK;\n`);
+	});
+
 	test("smaller imports remove only unchanged generated chunks of the same table", async () => {
 		const rows = Array.from({ length: 20_001 }, (_, index) => ({
 			id: index + 1

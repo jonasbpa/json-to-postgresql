@@ -19,6 +19,15 @@ const program = new Command()
 	.option("-i, --ignore <string>")
 	.option("-p, --primary <string>")
 	.option("-c, --connection <string>")
+	.addOption(
+		new Option("-o, --output <file>", "write one SQL script").conflicts(
+			"outDir"
+		)
+	)
+	.option(
+		"-d, --out-dir <folder>",
+		"write separate SQL files by action and table"
+	)
 	.argument("<string...>")
 	.parse();
 const options = program.opts<{
@@ -27,7 +36,11 @@ const options = program.opts<{
 	ignore?: string;
 	primary?: string;
 	connection?: string;
+	output?: string;
+	outDir?: string;
 }>();
+if (options.output === "" || options.outDir === "")
+	program.error("error: output paths must be non-empty");
 
 const config: ImportConfig = {
 	filePath: program.args,
@@ -35,11 +48,24 @@ const config: ImportConfig = {
 	action: options.action,
 	shouldReplace: options.replace,
 	primaryKey: options.primary || "id",
-	connString: options.connection
+	connString: options.connection,
+	outputFile: options.output,
+	outDir: options.outDir
 };
 
+const stdout = !config.connString && !config.outputFile && !config.outDir;
+// Stream errors also emit an event. The write callback handles the outcome.
+if (stdout) process.stdout.on("error", () => {});
 const importService = new ImportService(config);
-importService.exec().then(() => console.log("Success!"));
+importService.exec().then(
+	() => console.error("Success!"),
+	(error: unknown) => {
+		if (stdout && (error as NodeJS.ErrnoException)?.code === "EPIPE")
+			return;
+		console.error(error instanceof Error ? error.message : String(error));
+		process.exitCode = 1;
+	}
+);
 
 function listToArray(list?: string): string[] | undefined {
 	return list?.split(",")?.map((x) => x.trim());
