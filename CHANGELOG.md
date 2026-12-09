@@ -7,7 +7,7 @@ Versions follow `package.json`. They have no Git tags or GitHub releases, so the
 **Security**
 
 - File names and JSON keys can no longer run as SQL. Every name and value is quoted, in the saved files and in the queries that run.
-- Saved files declare that they are UTF-8, so `psql` reads names and values correctly whatever its own encoding is. Generate files saved by an earlier version again before you run them.
+- Saved files declare that they are UTF-8, so `psql` reads names and values correctly when its own encoding is different. Run them with `ON_ERROR_STOP=1`, as the [README](README.md#running-the-saved-files) explains. Generate files saved by an earlier version again before you run them.
 
 **Changed behavior**
 

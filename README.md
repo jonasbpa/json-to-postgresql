@@ -30,6 +30,8 @@ bun start examples/users.json
 - `queries/create/users.sql` creates the `users` table.
 - `queries/insert/users_1.sql` inserts the rows.
 
+To run these files yourself, see [running the saved files](#running-the-saved-files).
+
 The `CREATE TABLE` query contains these columns:
 
 ```sql
@@ -113,11 +115,21 @@ A column that only has `null` gives no hint about its type. It becomes `TEXT` be
 
 The table is named after the file, with the letters A to Z in lower case: `Users.json` becomes `users`. Other characters stay as they are, so `my-table.json` and `shop.orders.json` need double quotes in your own queries: `SELECT * FROM "my-table"`. A dot does not select a schema. Column names keep their case.
 
+### Running the saved files
+
+Run the files whole, and make `psql` stop at the first error:
+
+```sh
+psql -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -f queries/create/users.sql -f queries/insert/users_1.sql
+```
+
+**Keep `ON_ERROR_STOP=1`, above all when you run create and insert in one transaction.** Each file starts with a line that sets the encoding to UTF-8, and the quoting depends on it. That line has no effect after an error in the same transaction, and a hostile file can cause such an error. Without `ON_ERROR_STOP=1`, `psql` keeps reading. If its own encoding is not UTF-8, it could then run parts of the file as SQL or as commands on your computer.
+
+Do not pass the content of a file to `psql -c`. The encoding line comes too late there, and text can be stored wrongly.
+
 ## Known limits
 
-File names, JSON keys and values are quoted in the SQL, so they are stored as data and not run. A file still decides which table and columns are created or changed, and `-r` overwrites rows. Generate the SQL without `-c` and review it when you are not sure about a file.
-
-Run the saved files whole, with `psql -f`. Each one starts with a line that sets the encoding to UTF-8. That line has no effect inside a transaction that already failed, or when you pass the file content to `psql -c`. `psql` can then misread names and values if its own encoding is not UTF-8.
+File names, JSON keys and values are quoted in the SQL, so they are stored as data and not run. When you run the saved files yourself, this depends on [how you run them](#running-the-saved-files). A file still decides which table and columns are created or changed, and `-r` overwrites rows. Generate the SQL without `-c` and review it when you are not sure about a file.
 
 Your data needs this shape:
 
