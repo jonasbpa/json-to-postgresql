@@ -6,7 +6,9 @@
     "main": "src/index.ts",
     "scripts": {
         "start": "bun src/index.ts",
-        "build": "tsc -p ."
+        "build": "tsc -p .",
+        "lint": "eslint src --ext .ts",
+        "typecheck": "tsc -p . --noEmit"
     },
     "dependencies": {
         "commander": "^13.1.0",
