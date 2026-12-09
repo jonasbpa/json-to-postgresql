@@ -3,6 +3,10 @@ import { readdir } from "node:fs/promises";
 import { Column, ColumnType } from "@src/types/Column";
 import { ImportConfig } from "@src/types/ImportConfig";
 import { DatabaseService } from "@src/services/DatabaseService";
+import {
+	markInsertFile,
+	removeStaleInsertFiles
+} from "@src/services/insertFiles";
 import { FILE_HEADER, quoteIdentifier, quoteLiteral } from "@src/services/sql";
 import { BunFile, Glob } from "bun";
 
@@ -20,6 +24,7 @@ const numberRank = (type: string) => NUMBER_TYPES.indexOf(type.toLowerCase());
 export class ImportService {
 	private readonly databaseService?: DatabaseService;
 	private readonly cwd = process.cwd();
+	private readonly queriesPath = path.join(this.cwd, "queries");
 
 	constructor(private readonly config: ImportConfig) {
 		if (config.connString)
@@ -71,6 +76,11 @@ export class ImportService {
 						chunkIndex
 					);
 				}
+				await removeStaleInsertFiles(
+					this.queriesPath,
+					fileName,
+					Math.ceil(content.length / chunkSize)
+				);
 			}
 		}
 	}
@@ -160,10 +170,12 @@ export class ImportService {
 
 	/** Saves a query under `queries/` and runs it when there is a connection. */
 	private saveAndRun = async (filePath: string, query: string) => {
+		const sql = `${FILE_HEADER}${query}\n`;
 		await Bun.write(
-			path.join(this.cwd, "queries", filePath),
-			`${FILE_HEADER}${query}
-`
+			path.join(this.queriesPath, filePath),
+			filePath.startsWith("insert/")
+				? markInsertFile(path.basename(filePath), sql)
+				: sql
 		);
 		// The driver always uses UTF-8, so the query does not need the header
 		if (this.databaseService) await this.databaseService.query(query);
