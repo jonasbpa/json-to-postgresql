@@ -8,8 +8,7 @@
         "start": "bun src/index.ts",
         "build": "tsc -p .",
         "lint": "eslint src test --ext .ts",
-        "typecheck": "tsc -p . --noEmit",
-        "test": "bun test"
+        "typecheck": "tsc -p . --noEmit"
     },
     "dependencies": {
         "commander": "^13.1.0",

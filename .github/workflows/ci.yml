@@ -41,14 +41,20 @@ jobs:
       - name: Install
         run: bun install --frozen-lockfile
 
-      # ESLint also reports Prettier formatting problems in src/.
+      # ESLint also reports Prettier formatting problems in src/ and test/.
       - name: Lint
         run: bun run lint
 
       - name: Type-check
         run: bun run typecheck
 
-      # There is no test suite yet, so this runs the README quick start against a real database.
+      # The integration tests create and drop their own database on this server.
+      - name: Test
+        run: bun test
+        env:
+          TEST_DATABASE_URL: ${{ env.DATABASE_URL }}
+
+      # The README quick start, through the command line.
       - name: Import the example
         run: |
           bun start -c "$DATABASE_URL" examples/users.json
