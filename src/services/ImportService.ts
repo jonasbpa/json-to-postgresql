@@ -239,6 +239,8 @@ export class ImportService {
 		const toChange = columns.filter(
 			(col) =>
 				!toAdd.includes(col) &&
+				// null, false, 0 and "" say too little to change a type
+				!col.onlyEmpty &&
 				!ImportService.wouldNarrow(
 					existingColumns.get(col.key),
 					col.type
@@ -263,15 +265,44 @@ export class ImportService {
 		numberRank(existingType) > numberRank(type);
 
 	private generateColumns = (content: Array<object>): Array<Column> => {
+		const keys = new Set<string>();
+		for (const row of content)
+			for (const key of Object.keys(row || {}))
+				if (!this.config.ignoreColumns?.includes(key)) keys.add(key);
+
+		// false, 0 and "" only decide the type of a column that has nothing else
+		const types = this.findTypes(content, keys, (value) => !!value);
+		const emptyKeys = new Set([...keys].filter((key) => !types.has(key)));
+		const emptyTypes = this.findTypes(
+			content,
+			emptyKeys,
+			(value) => value !== null
+		);
+
+		return [...keys].map(
+			(key) =>
+				new Column({
+					key,
+					// Only null: TEXT, because it accepts any value a later import brings
+					type: types.get(key) ?? emptyTypes.get(key) ?? "TEXT",
+					primary: this.checkColumnPrimary(key),
+					onlyEmpty: emptyKeys.has(key)
+				})
+		);
+	};
+
+	/** Finds one type for each of the keys, from the values in ALL elements that pass the filter. */
+	private findTypes = (
+		content: Array<object>,
+		keys: Set<string>,
+		filter: (value: unknown) => boolean
+	): Map<string, ColumnType> => {
 		const types = new Map<string, ColumnType>();
+		if (keys.size === 0) return types;
 
-		// searches for types in ALL elements
 		for (const row of content) {
-			if (!row) continue;
-
-			for (const [key, value] of Object.entries(row)) {
-				if (!value) continue;
-				if (this.config.ignoreColumns?.includes(key)) continue;
+			for (const [key, value] of Object.entries(row || {})) {
+				if (!keys.has(key) || !filter(value)) continue;
 
 				const type = ImportService.detectType(key, value);
 				const merged = ImportService.mergeTypes(types.get(key), type);
@@ -283,10 +314,7 @@ export class ImportService {
 			}
 		}
 
-		return [...types].map(
-			([key, type]) =>
-				new Column({ key, type, primary: this.checkColumnPrimary(key) })
-		);
+		return types;
 	};
 
 	private static detectType = (key: string, value: unknown): ColumnType => {

@@ -13,6 +13,8 @@ export interface IColumn {
 	key: string;
 	type: ColumnType;
 	primary?: boolean;
+	/** Every value is null, false, 0 or "", so the type is a guess. */
+	onlyEmpty?: boolean;
 }
 
 export class Column {
@@ -20,11 +22,14 @@ export class Column {
 		this.key = column.key;
 		this.type = column.type;
 		this.primary = column.primary;
+		this.onlyEmpty = column.onlyEmpty;
 	}
 
 	key: string;
 	type: ColumnType;
 	primary?: boolean;
+	/** Every value is null, false, 0 or "", so the type is a guess. */
+	onlyEmpty?: boolean;
 
 	get quotedKey(): string {
 		return quoteIdentifier(this.key);
