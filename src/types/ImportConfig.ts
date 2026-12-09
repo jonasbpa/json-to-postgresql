@@ -1,6 +1,6 @@
 export type ImportConfig = {
 	/**
-	 * Path(s) of the file(s) to be imported, relative to the project directory.
+	 * Absolute paths or paths relative to the current working directory.
 	 * You can use files (i.e., `collections/table.json`), globs (i.e., `collections/*.json`) or directories (i.e., `collections/`)
 	 * This is populated by the CLI arguments (which are separated by spaces).
 	 */

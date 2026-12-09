@@ -19,6 +19,7 @@ const numberRank = (type: string) => NUMBER_TYPES.indexOf(type.toLowerCase());
 
 export class ImportService {
 	private readonly databaseService?: DatabaseService;
+	private readonly cwd = process.cwd();
 
 	constructor(private readonly config: ImportConfig) {
 		if (config.connString)
@@ -110,12 +111,14 @@ export class ImportService {
 		const files: BunFile[] = [];
 
 		for (const filePath of this.config.filePath) {
-			const rootPath = path.join(__dirname, "../../");
-
 			if (filePath.includes("*")) {
-				const glob = new Glob(filePath);
-				for await (const found of glob.scan(rootPath)) {
-					const file = Bun.file(path.join(rootPath, found));
+				const pattern =
+					path.sep === "\\" ? filePath.replace(/\\/g, "/") : filePath;
+				for await (const found of new Glob(pattern).scan({
+					cwd: this.cwd,
+					absolute: true
+				})) {
+					const file = Bun.file(found);
 					if (
 						!(await file.exists()) ||
 						!file.type.includes("application/json")
@@ -126,7 +129,7 @@ export class ImportService {
 				continue;
 			}
 
-			const fullPath = path.join(rootPath, filePath);
+			const fullPath = path.resolve(this.cwd, filePath);
 			const file = Bun.file(fullPath);
 			const stat = await file.stat();
 			if (stat.isDirectory()) {
@@ -158,7 +161,7 @@ export class ImportService {
 	/** Saves a query under `queries/` and runs it when there is a connection. */
 	private saveAndRun = async (filePath: string, query: string) => {
 		await Bun.write(
-			path.join(__dirname, "../../queries", filePath),
+			path.join(this.cwd, "queries", filePath),
 			`${FILE_HEADER}${query}
 `
 		);
