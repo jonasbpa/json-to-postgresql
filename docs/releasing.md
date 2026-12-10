@@ -104,7 +104,12 @@ A GitHub release published by hand also starts `release.yml`. Runs for the same 
 
 Open the failed run of the Release workflow and select **Re-run failed jobs**. Do not re-run all jobs: the release already exists, so Release Please reports nothing new and the npm job is skipped.
 
-If the npm job never started or the run can no longer be re-run, edit the GitHub release, convert it to a draft and publish it again. That starts `release.yml` for the same tag.
+If the npm job never started or the run can no longer be re-run, turn the GitHub release into a draft and publish it again from your own account. That starts `release.yml` for the same tag.
+
+```sh
+gh release edit v4.0.1 --repo jonasbpa/json-to-postgresql --draft
+gh release edit v4.0.1 --repo jonasbpa/json-to-postgresql --draft=false
+```
 
 Do not retry a version older than the current `latest`, because it would move `latest` back.
 
