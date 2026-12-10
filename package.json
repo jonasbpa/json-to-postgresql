@@ -16,6 +16,10 @@
         "json-to-postgresql": "src/cli.cjs"
     },
     "files": ["src"],
+    "publishConfig": {
+        "access": "public",
+        "registry": "https://registry.npmjs.org/"
+    },
     "scripts": {
         "start": "bun src/cli.cjs",
         "build": "tsc -p .",
