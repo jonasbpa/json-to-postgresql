@@ -42,7 +42,9 @@ const options = program.opts<{
 for (const [flag, value] of [
 	["-c", options.connection],
 	["-o", options.output],
-	["-d", options.outDir]
+	["-d", options.outDir],
+	["-p", options.primary],
+	["-i", options.ignore]
 ]) {
 	if (value !== undefined && value.trim() === "")
 		program.error(`error: ${flag} requires a non-blank value`);

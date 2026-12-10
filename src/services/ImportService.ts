@@ -298,6 +298,8 @@ export class ImportService {
 		const files: BunFile[] = [];
 
 		for (const filePath of this.config.filePath) {
+			if (filePath.trim() === "")
+				throw new Error("Input paths must be non-blank.");
 			const before = files.length;
 			if (filePath.includes("*")) {
 				const pattern =

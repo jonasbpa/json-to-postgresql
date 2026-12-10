@@ -106,6 +106,88 @@ test("bunx rejects an invalid action before writing any SQL", async () => {
 	).toBe(false);
 }, 60_000);
 
+test("release review: blank positional inputs fail before SQL is written", async () => {
+	const input = "blank_release_input.json";
+	await Bun.write(path.join(caller, input), '[{"id":1}]');
+	for (const blank of ["", " \t"])
+		expectFailure(
+			["-a", "create", input, blank],
+			"Input paths must be non-blank"
+		);
+}, 60_000);
+
+test("release review: blank primary and ignore options fail", async () => {
+	const input = "blank_column_options.json";
+	await Bun.write(path.join(caller, input), '[{"id":1,"label":"keep"}]');
+	for (const option of ["-p", "-i"])
+		for (const blank of ["", " \t"])
+			expectFailure(
+				[input, option, blank],
+				`${option} requires a non-blank value`
+			);
+}, 60_000);
+
+test("release review: exports preserve existing JSON5 and source maps", async () => {
+	const input = "other_formats.json";
+	const original = '[{"id":1}]';
+	await Bun.write(path.join(caller, input), original);
+	for (const target of ["preserve.json5", "preserve.map"]) {
+		const file = Bun.file(path.join(caller, target));
+		await Bun.write(file, original);
+		expectFailure([input, "-o", target], "existing JSON file");
+		expect(await file.text()).toBe(original);
+	}
+}, 60_000);
+
+test.skipIf(process.platform !== "win32")(
+	"release review: Windows short names cannot bypass JSON protection",
+	async () => {
+		const input = "short_alias_input.json";
+		const originalName = "Long Windows Fixture.json";
+		const contents = '[{"id":2}]';
+		await Bun.write(path.join(caller, input), '[{"id":1}]');
+		await Bun.write(path.join(caller, originalName), contents);
+		await Bun.write(
+			path.join(caller, "get-short-path.cmd"),
+			'@echo off\r\nfor %%I in ("Long Windows Fixture.json") do @echo %%~sI\r\n'
+		);
+		const { stdout } = run(
+			["cmd.exe", "/d", "/c", "get-short-path.cmd"],
+			caller
+		);
+		const alias = path.basename(stdout.trim());
+		if (alias.toLowerCase() === originalName.toLowerCase())
+			console.warn(
+				"Windows test volume did not allocate a short alias; checking the long path."
+			);
+		expectFailure([input, "-o", alias], "existing JSON file");
+		expect(await Bun.file(path.join(caller, originalName)).text()).toBe(
+			contents
+		);
+	},
+	60_000
+);
+
+test.skipIf(process.platform !== "win32")(
+	"release review: Windows output components cannot end in a dot or space",
+	async () => {
+		const input = "trailing_output_input.json";
+		await Bun.write(path.join(caller, input), '[{"id":1}]');
+		for (const destination of ["new.sql.", "new.sql "]) {
+			expectFailure(
+				[input, "-o", destination],
+				"must not end in a dot or space"
+			);
+			expectFailure(
+				[input, "-d", destination],
+				"must not end in a dot or space"
+			);
+		}
+		expect(await readdir(caller)).not.toContain("new.sql");
+	},
+	60_000
+);
+
 test("review: blank connection and output options fail without emitting SQL", async () => {
 	const file = "blank_options.json";
 	await Bun.write(path.join(caller, file), '[{"id":1}]');
@@ -215,10 +297,11 @@ test("review: duplicate batch names fail before writing while scripts retain bot
 	const script = bunx([first, second]).stdout;
 	expect(script).toContain('INSERT INTO "shared"("id") VALUES (1)');
 	expect(script).toContain('INSERT INTO "shared"("id") VALUES (2)');
-	bunx([first, second, "-o", "combined.sql"]);
-	expect(await Bun.file(path.join(caller, "combined.sql")).text()).toBe(
-		script
-	);
+	const combined = path.join(caller, "combined.sql");
+	bunx([first, second, "-o", combined]);
+	expect(await Bun.file(combined).text()).toBe(script);
+	if (process.platform !== "win32")
+		expect((await lstat(combined)).mode & 0o077).toBe(0);
 }, 60_000);
 
 test("explicit input paths cannot be silently skipped", async () => {
