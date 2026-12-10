@@ -23,6 +23,10 @@ function validateWindowsPath(filePath: string) {
 	const parts = filePath
 		.slice(path.parse(filePath).root.length)
 		.split(path.sep);
+	if (parts.some((part) => /[. ]$/.test(part)))
+		throw new Error(
+			`Windows SQL output names must not end in a dot or space: ${JSON.stringify(filePath)}.`
+		);
 	if (
 		filePath.startsWith("\\\\.\\") ||
 		filePath.startsWith("\\\\?\\") ||
@@ -64,18 +68,18 @@ export async function protectInputs(inputs: string[]): Promise<ValidateOutput> {
 			throw new Error(
 				`SQL output must be a new or existing regular file: ${JSON.stringify(filePath)}.`
 			);
-		if (
-			identities.has(`${entry.dev}:${entry.ino}`) ||
-			names.has(await realpath(filePath))
-		)
+		const canonical = await realpath(filePath);
+		validateWindowsPath(canonical);
+		if (identities.has(`${entry.dev}:${entry.ino}`) || names.has(canonical))
 			throw new Error(
 				`SQL output would overwrite an input file: ${JSON.stringify(filePath)}.`
 			);
-		const name =
-			process.platform === "win32"
-				? filePath.replace(/[. ]+$/, "")
-				: filePath;
-		if (path.extname(name).toLowerCase() === ".json")
+		const jsonExtensions = [".json", ".json5", ".map"];
+		if (
+			[filePath, canonical].some((name) =>
+				jsonExtensions.includes(path.extname(name).toLowerCase())
+			)
+		)
 			throw new Error(
 				`SQL output would overwrite an existing JSON file: ${JSON.stringify(filePath)}.`
 			);

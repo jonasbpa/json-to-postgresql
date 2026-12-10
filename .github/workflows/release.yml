@@ -1,0 +1,101 @@
+name: Release to npm
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+concurrency:
+  group: npm-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: Validate release tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      dist-tag: ${{ steps.release.outputs.dist-tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Check package version and tag
+        id: release
+        shell: bash
+        env:
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          version=$(bun -p 'require("./package.json").version')
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            printf "Release tag %s does not match package version %s.\n" "$GITHUB_REF_NAME" "$version" >&2
+            exit 1
+          fi
+          dist_tag=latest
+          if [[ "$PRERELEASE" == true || "$version" == *-* ]]; then
+            dist_tag=next
+          fi
+          printf "version=%s\ndist-tag=%s\n" "$version" "$dist_tag" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: tag
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: Publish to npm
+    needs: [tag, verify]
+    # The maintainer publishes the first version by hand.
+    if: ${{ needs.tag.outputs.version != '4.0.0' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: npm-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Publish a new version with provenance
+        shell: bash
+        env:
+          VERSION: ${{ needs.tag.outputs.version }}
+          DIST_TAG: ${{ needs.tag.outputs.dist-tag }}
+        run: |
+          versions=$(npm view json-to-postgresql versions --json --prefer-online --registry https://registry.npmjs.org)
+          published=$(printf "%s" "$versions" | bun -e '
+            const versions = [await Bun.stdin.json()].flat();
+            if (versions.length === 0 || versions.some((version) => typeof version !== "string"))
+              throw new Error("npm returned an invalid version list");
+            console.log(versions.includes(process.env.VERSION));
+          ')
+          if [[ "$published" == true ]]; then
+            printf "json-to-postgresql@%s is already published.\n" "$VERSION"
+            exit 0
+          fi
+          bun pm pack --ignore-scripts --destination "$RUNNER_TEMP"
+          npm publish "$RUNNER_TEMP/json-to-postgresql-$VERSION.tgz" --access public --tag "$DIST_TAG" --provenance --ignore-scripts

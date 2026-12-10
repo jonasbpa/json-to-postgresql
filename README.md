@@ -11,7 +11,13 @@ Use it when you have an export, such as a collection from a document database, a
 
 ## Quick start
 
-Install [Bun](https://bun.sh/docs/installation). **The `bunx` command will be available after the first npm release.**
+Install [Bun](https://bun.sh/docs/installation), then run the CLI from GitHub:
+
+```sh
+bunx --package 'github:jonasbpa/json-to-postgresql#master' json-to-postgresql data.json
+```
+
+Once the package is on npm, use the short form:
 
 ```sh
 bunx json-to-postgresql data.json
@@ -102,9 +108,9 @@ bunx json-to-postgresql [options] <files, directories or globs...>
 | `-i`, `--ignore <columns>` | Columns to leave out, separated by commas: `-i password,notes` | None |
 
 Choose one of `-o` and `-d`. With neither, SQL goes to stdout unless you supplied `-c`.
-Omit an option entirely when you do not need it. `-c`, `-o` and `-d` require non-blank values.
+Omit an option entirely when you do not need it. `-c`, `-o`, `-d`, `-p` and `-i` require non-blank values. Input paths must also be non-blank.
 
-`-o` accepts a new path or an existing regular file. Exports refuse to overwrite inputs or existing `.json` files, and reject symbolic links, devices and named pipes as destinations. On Windows PowerShell 5.1, use `-o` to save SQL because shell redirection writes UTF-16.
+`-o` accepts a new path or an existing regular file. Exports refuse to overwrite inputs or existing `.json`, `.json5` and `.map` files, including Windows short-name aliases. They also reject symbolic links, devices and named pipes as destinations. On Windows, output path components cannot end in a dot or space. In Windows PowerShell 5.1, use `-o` to save SQL because shell redirection writes UTF-16.
 On Unix, new SQL files are private to the owner, and replacing a regular export preserves its permission bits.
 
 With `-d`, each input must have a distinct base name, ignoring case, even across folders. Stdout, `-o` and direct imports process same-name inputs in order against the same table, subject to the usual primary-key conflict rules.
@@ -148,7 +154,7 @@ psql -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -f users.sql
 psql -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -f queries/create/users.sql -f queries/insert/users_1.sql
 ```
 
-Stdout and `-o` already put the import in a transaction. Use plain `psql` with `ON_ERROR_STOP=1`. With `psql -1 -f -`, a producer killed during a pipe can leave part of the import behind because `psql` commits its own transaction when the pipe ends. The individual `-d` files can be run separately and have no shared transaction.
+Stdout and `-o` already put the import in a transaction. Use plain `psql` with `ON_ERROR_STOP=1`. With `psql -1 -f -`, a producer killed during a pipe can leave part of the import behind because `psql` commits its own transaction when the pipe ends. The individual `-d` files can be run separately and have no shared transaction. A failed `-d` export can leave new files alongside files from an earlier export. Run the export again before using the batch.
 
 Direct imports with `-c` execute each statement separately. If one fails, PostgreSQL can keep earlier changes.
 
@@ -193,6 +199,6 @@ With `-d`, a successful insert removes unused numbered insert files it can verif
 
 - [Report a bug, ask a question or suggest an idea](https://github.com/jonasbpa/json-to-postgresql/issues/new/choose).
 - Start with the [contributor guide](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md).
-- See what changed in the [changelog](CHANGELOG.md).
+- See what changed in the [changelog](CHANGELOG.md) or read the [release guide](docs/releasing.md).
 
 Report vulnerabilities through the [private reporting process](SECURITY.md). json-to-postgresql is licensed under the [MIT License](LICENSE).
