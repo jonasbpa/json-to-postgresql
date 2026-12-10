@@ -19,6 +19,8 @@ bun test ./test/                              # PostgreSQL tests need TEST_DATAB
 
 CI (`.github/workflows/ci.yml`) runs lint, typecheck, the tests and an import of `examples/users.json` into PostgreSQL 18. Use `bun test test/package.test.ts` for the packed CLI tests. They need `tar` and `node`, and run on Linux and Windows in CI. `bun run build` compiles to `dist/`. The package runs TypeScript source with Bun.
 
+Releases: Release Please (`.github/workflows/release.yml`) sets the version in `package.json` and writes `CHANGELOG.md` from the commit types. Do not edit either by hand. `release.yml` calls `publish.yml`, and npm trusts the name `release.yml`, so do not rename it or publish from another workflow. See `docs/releasing.md`.
+
 ## Architecture
 
 - `src/cli.cjs`: executable with a Bun shebang and a startup message for Node users.

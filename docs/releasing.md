@@ -1,5 +1,15 @@
 # Publishing json-to-postgresql
 
+[Release Please](https://github.com/googleapis/release-please) prepares every version after 4.0.0. A maintainer publishes 4.0.0 by hand first, because npm needs an existing package to set up trusted publishing.
+
+Finish these steps in order:
+
+1. [Publish 4.0.0](#first-release-on-windows) to npm, then push its tag and publish its GitHub release.
+2. Do the [one-time setup](#one-time-setup).
+3. Merge the first [release pull request](#later-releases).
+
+Until `v4.0.0` exists, Release Please takes 4.0.0 from `.release-please-manifest.json` and reads only the commits after `bootstrap-sha` in `release-please-config.json`. It never creates `v4.0.0`. It can already open a pull request for the next version, so leave that one open until steps 1 and 2 are done. If it is merged too early, its tag and GitHub release are created, but the npm job fails because the package does not exist. Finish steps 1 and 2, then [retry it](#retry-a-failed-publish).
+
 ## First release on Windows
 
 Use a personal [npm account with a verified email](https://docs.npmjs.com/creating-a-new-npm-user-account/) and enable [two-factor authentication](https://docs.npmjs.com/configuring-two-factor-authentication/). Install Node.js 24 with npm and the Bun version from `.bun-version`.
@@ -59,10 +69,13 @@ Invoke-Checked git tag -a v4.0.0 $ReleaseCommit -m "Release 4.0.0"
 Invoke-Checked git push origin refs/tags/v4.0.0
 ```
 
-## Later releases
+Publish the GitHub release too, not only the tag. Mark it as a normal release, not a draft or prerelease.
 
-1. In GitHub, create environment `npm-release` and add a required reviewer if you want approval before publishing. If you restrict deployments by ref, allow tags matching `v*`. If you prevent self-review, make sure another eligible reviewer is available. [GitHub environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
-2. Open the package's Settings on npmjs.com and add a trusted publisher with the values below when the next release is ready. The first successful trusted publish must happen within two days of creating the connection. [npm trusted publishers](https://docs.npmjs.com/trusted-publishers/)
+## One-time setup
+
+1. In the repository's Settings → Actions → General, enable **Allow GitHub Actions to create and approve pull requests**. Release Please uses `GITHUB_TOKEN` and cannot open its pull request without it. Keep the default workflow permissions read-only. [GitHub Actions settings](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository)
+2. Create environment `npm-release` and add a required reviewer if you want approval before publishing. If you restrict deployments by ref, allow the branch `master`, where Release Please and retries run, and tags matching `v*` for releases published by hand. If you prevent self-review, make sure another eligible reviewer is available. [GitHub environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+3. When the next release is ready, open the package's Settings on npmjs.com and add a trusted publisher with the values below. The first successful trusted publish must happen within two days of creating the connection. [npm trusted publishers](https://docs.npmjs.com/trusted-publishers/)
 
 | Field | Value |
 | --- | --- |
@@ -73,8 +86,27 @@ Invoke-Checked git push origin refs/tags/v4.0.0
 | Environment name | `npm-release` |
 | Allowed actions | Enable `npm publish`. Leave `npm dist-tag` disabled. npm always allows staging. |
 
-3. Merge the version and changelog update into `master`, tag that commit as `v<version>`, and publish its GitHub release. The workflow validates the tag and runs Linux and Windows CI. A GitHub-hosted runner with Node.js 24 uses OIDC via `id-token: write` in `npm-release`. npm requires Node.js 22.14+ and npm 11.5.1+ for trusted publishing and attaches provenance for this public package and repository. Stable releases use `latest`, prereleases use `next`, and existing versions are skipped. [Trusted publishing and provenance](https://docs.npmjs.com/trusted-publishers/#automatic-provenance-generation)
+Enter `release.yml`, not `publish.yml`. The publish command is in `publish.yml`, but npm checks the workflow that calls it. Both files need `id-token: write`. [npm troubleshooting](https://docs.npmjs.com/trusted-publishers/#troubleshooting)
+
 4. After the first trusted release succeeds, select **Require two-factor authentication and disallow tokens** in npm publishing access. [npm publishing access](https://docs.npmjs.com/trusted-publishers/#recommended-restrict-token-access-when-using-trusted-publishers)
+
+## Later releases
+
+1. Merge changes into `master` with [Conventional Commits](https://www.conventionalcommits.org/). `fix`, `perf`, `revert` and `deps` raise the patch version, `feat` the minor and a breaking change the major. Release Please opens or updates the pull request `chore: release <version>`, which changes `package.json`, `CHANGELOG.md` and the manifest. Other types do not open one.
+2. Start CI on that pull request with **Approve workflows to run**. GitHub holds the checks of pull requests made with `GITHUB_TOKEN` until someone with write access approves them, and `master` requires them. [GITHUB_TOKEN](https://docs.github.com/en/actions/concepts/security/github_token)
+3. Merge it. `release.yml` creates the tag `v<version>` and the GitHub release, then calls `publish.yml`, because a release created with `GITHUB_TOKEN` does not start other workflows. Approve the `npm-release` deployment if the environment has a reviewer.
+
+`publish.yml` checks out the release tag, not the latest `master`. It checks that the tag matches the package version and has a published GitHub release, and runs Linux and Windows CI on that commit. A GitHub-hosted runner with Node.js 24 then publishes with OIDC, so no npm token is stored. npm requires Node.js 22.14+ and npm 11.5.1+ for trusted publishing and attaches provenance for this public package and repository. Stable releases use `latest` and prereleases use `next`. [Trusted publishing and provenance](https://docs.npmjs.com/trusted-publishers/#automatic-provenance-generation)
+
+A GitHub release published by hand also starts `release.yml`. Runs for the same tag wait for each other, and versions that are already on npm are skipped.
+
+## Retry a failed publish
+
+Run the Release workflow on `master` with the existing tag. Do not use this for a version older than the current `latest`, because it would move `latest` back.
+
+```sh
+gh workflow run release.yml --repo jonasbpa/json-to-postgresql --ref master -f tag=v4.0.1
+```
 
 ## Recover from a bad release
 

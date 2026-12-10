@@ -39,8 +39,8 @@ Your own files in `collections/*.json` and the generated `queries/**/*.sql` are 
 ## Pull requests
 
 - Open the pull request against `master`.
-- Keep commits atomic and use [Conventional Commits](https://www.conventionalcommits.org/).
-- Add a line under **Unreleased** in [CHANGELOG.md](CHANGELOG.md) when users will notice the change.
+- Keep commits atomic and use [Conventional Commits](https://www.conventionalcommits.org/). Release Please uses them to choose the next version and write [CHANGELOG.md](CHANGELOG.md), so do not edit either by hand.
+- Use `feat`, `fix`, `perf`, `revert` or `deps` when users will notice the change, and `!` when it breaks their usage. Other types do not start a release.
 - Update the README when a flag, a detected type or a limit changes.
 - Use synthetic data in examples and reproduction steps.
 

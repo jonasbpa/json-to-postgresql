@@ -1,6 +1,6 @@
 # Changelog
 
-Versions follow `package.json`. Entries through 3.0.1 were written from the commit history.
+Versions follow `package.json`. Entries through 3.0.1 were written from the commit history. Release Please writes the entries after 4.0.0.
 
 ## 4.0.0 (2026-12-09)
 
