@@ -74,7 +74,7 @@ Publish the GitHub release too, not only the tag. Mark it as a normal release, n
 ## One-time setup
 
 1. In the repository's Settings → Actions → General, enable **Allow GitHub Actions to create and approve pull requests**. Release Please uses `GITHUB_TOKEN` and cannot open its pull request without it. Keep the default workflow permissions read-only. [GitHub Actions settings](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository)
-2. Create environment `npm-release` and add a required reviewer if you want approval before publishing. If you restrict deployments by ref, allow the branch `master`, where Release Please and retries run, and tags matching `v*` for releases published by hand. If you prevent self-review, make sure another eligible reviewer is available. [GitHub environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+2. Create environment `npm-release` and add a required reviewer if you want approval before publishing. If you restrict deployments by ref, allow the branch `master`, where merging a release pull request runs, and tags matching `v*` for releases published by hand. If you prevent self-review, make sure another eligible reviewer is available. [GitHub environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
 3. When the next release is ready, open the package's Settings on npmjs.com and add a trusted publisher with the values below. The first successful trusted publish must happen within two days of creating the connection. [npm trusted publishers](https://docs.npmjs.com/trusted-publishers/)
 
 | Field | Value |
@@ -102,11 +102,11 @@ A GitHub release published by hand also starts `release.yml`. Runs for the same 
 
 ## Retry a failed publish
 
-Run the Release workflow on `master` with the existing tag. Do not use this for a version older than the current `latest`, because it would move `latest` back.
+Open the failed run of the Release workflow and select **Re-run failed jobs**. Do not re-run all jobs: the release already exists, so Release Please reports nothing new and the npm job is skipped.
 
-```sh
-gh workflow run release.yml --repo jonasbpa/json-to-postgresql --ref master -f tag=v4.0.1
-```
+If the npm job never started or the run can no longer be re-run, edit the GitHub release, convert it to a draft and publish it again. That starts `release.yml` for the same tag.
+
+Do not retry a version older than the current `latest`, because it would move `latest` back.
 
 ## Recover from a bad release
 

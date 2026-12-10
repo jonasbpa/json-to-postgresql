@@ -11,13 +11,6 @@ on:
   # Releases published by hand. A release created with GITHUB_TOKEN does not start this event.
   release:
     types: [published]
-  # Retries a release that did not reach npm.
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: Tag of an existing GitHub release, for example v4.0.1
-        required: true
-        type: string
 
 permissions: {}
 
@@ -57,12 +50,12 @@ jobs:
     with:
       tag: ${{ needs.release-please.outputs.tag_name }}
 
-  publish-existing:
-    name: Publish an existing release
-    if: github.event_name != 'push'
+  publish-manual:
+    name: Publish a release made by hand
+    if: github.event_name == 'release'
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/publish.yml
     with:
-      tag: ${{ inputs.tag || github.event.release.tag_name }}
+      tag: ${{ github.event.release.tag_name }}
