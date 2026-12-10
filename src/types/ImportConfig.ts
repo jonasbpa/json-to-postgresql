@@ -1,6 +1,6 @@
 export type ImportConfig = {
 	/**
-	 * Path(s) of the file(s) to be imported, relative to the project directory.
+	 * Absolute paths or paths relative to the current working directory.
 	 * You can use files (i.e., `collections/table.json`), globs (i.e., `collections/*.json`) or directories (i.e., `collections/`)
 	 * This is populated by the CLI arguments (which are separated by spaces).
 	 */
@@ -48,9 +48,15 @@ export type ImportConfig = {
 	/**
 	 * Defines the connection to use to execute the queries after generating them.
 	 * Should only use this if you want to execute the queries automatically into the database you wish.
-	 * When this is left empty, the application will only create the queries and store them inside the queries/ folder
+	 * Without a connection, the application generates SQL without executing it.
 	 * Usage: -c or --connection
 	 * Example: postgresql://username:password@host:port/database
 	 */
 	connString?: string;
+
+	/** Writes one complete SQL script to this file. */
+	outputFile?: string;
+
+	/** Saves individual SQL files under create/, alter/ and insert/. */
+	outDir?: string;
 };

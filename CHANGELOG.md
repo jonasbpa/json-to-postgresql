@@ -4,13 +4,21 @@ Versions follow `package.json`. They have no Git tags or GitHub releases, so the
 
 ## Unreleased
 
+**Added**
+
+- Run `bunx json-to-postgresql` from any folder once the package is published. Bun is required.
+- Use `-o <file>` for one script or `-d <folder>` for separate query files. Stdout and `-o` wrap all statements in one transaction.
+
 **Security**
 
 - File names and JSON keys can no longer run as SQL. Every name and value is quoted, in the saved files and in the queries that run.
-- Saved files declare that they are UTF-8, so `psql` reads names and values correctly when its own encoding is different. Run them with `ON_ERROR_STOP=1`, as the [README](README.md#running-the-saved-files) explains. Generate files saved by an earlier version again before you run them.
+- SQL escapes non-ASCII characters in names and values. Quoting stays safe even if the UTF-8 setting at the top of a script rolls back. Regenerate earlier SQL exports before running them.
 
 **Changed behavior**
 
+- **Breaking:** SQL now goes to stdout by default. With `-c`, the CLI runs the import without printing or saving SQL. Add `-d queries` to keep the previous file layout, with or without `-c`. Messages now go to stderr.
+- Use a UTF-8 database when migrating imports with non-ASCII data from `SQL_ASCII` databases, which cannot decode the new Unicode escapes.
+- Input and output paths use the current working directory. Run `bun start` at the clone root to keep using the clone's `examples/` and `collections/` paths.
 - Number columns are `INTEGER`, `BIGINT` or `NUMERIC`, depending on their values. They were always `INTEGER`, which rounded decimals.
 - Columns that only have `null`, `false`, `0` or empty text are no longer left out. With only `null`, the type is `TEXT`. With `-r`, these values now replace the ones in the table. Use `-i` to leave a column out.
 - **Tables created by an earlier version** may have `INTEGER` columns for decimals, or miss the columns above. Importing into them now stops with an error instead of losing data. Only `-a insert` still skips the missing columns, and says so. Run the import once with `-a alterAndInsert` and a connection to update the table, and add `-r` to correct the rows that are already there.
@@ -21,6 +29,11 @@ Versions follow `package.json`. They have no Git tags or GitHub releases, so the
 
 **Fixed**
 
+- Absolute paths work for files, directories and globs.
+- Unknown actions exit with an error before importing any files.
+- Blank `-c`, `-o` and `-d` values fail before SQL is printed or run. Explicit non-JSON inputs and patterns that match no JSON files also fail.
+- SQL exports refuse to overwrite inputs, existing `.json` files, or destinations that are not regular files. Batch mode rejects duplicate base names before writing any output.
+- With `-d`, a smaller import removes unused insert chunks from the previous import. Only unchanged files with the tool's verification marker for that input file name are removed.
 - Double quotes in text are kept. They became single quotes.
 - Line breaks and other control characters are written as escapes, so editors and Windows tools cannot change them in a saved file.
 - A missing key is stored as `NULL` instead of stopping the import.
@@ -31,7 +44,7 @@ Versions follow `package.json`. They have no Git tags or GitHub releases, so the
 
 - `insert` with a connection skips JSON columns that the table does not have.
 - `alter` and `alterAndInsert` with a connection add JSON columns that the table does not have.
-- Insert queries are saved in one file per 10,000 rows, such as `queries/insert/users_1.sql`.
+- Inserts use one statement per 10,000 rows. With `-d queries`, each statement has a separate file, such as `queries/insert/users_1.sql`.
 - The project is licensed under MIT.
 - `bun.lock` is the only lockfile. `package-lock.json` was removed.
 

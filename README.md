@@ -11,7 +11,19 @@ Use it when you have an export, such as a collection from a document database, a
 
 ## Quick start
 
-Install [Git](https://git-scm.com/downloads) and [Bun](https://bun.sh/docs/installation), then get the project:
+Install [Bun](https://bun.sh/docs/installation). **The `bunx` command will be available after the first npm release.**
+
+```sh
+bunx json-to-postgresql data.json
+bunx json-to-postgresql data.json | psql -v ON_ERROR_STOP=1 -d "$DATABASE_URL"
+bunx json-to-postgresql data.json -c "$DATABASE_URL"
+```
+
+By default the CLI writes SQL to stdout and messages to stderr. Pipe the SQL to `psql` or use `-c` to run it directly. Input and output paths can be absolute or relative to your current folder. Use quotes around paths with spaces and globs you want the CLI to expand.
+
+### Run from a clone
+
+Install [Git](https://git-scm.com/downloads) and clone the project.
 
 ```sh
 git clone https://github.com/jonasbpa/json-to-postgresql.git
@@ -19,13 +31,14 @@ cd json-to-postgresql
 bun install
 ```
 
-### 1. Generate the SQL
+#### 1. Generate the SQL
 
 ```sh
-bun start examples/users.json
+bun start examples/users.json -o users.sql
+bun start examples/users.json -d queries
 ```
 
-[`examples/users.json`](examples/users.json) has two made-up users. The command writes two files and does not need a database:
+[`examples/users.json`](examples/users.json) has two made-up users. `-o` saves one script. `-d queries` writes separate files under `queries/`.
 
 - `queries/create/users.sql` creates the `users` table.
 - `queries/insert/users_1.sql` inserts the rows.
@@ -42,9 +55,9 @@ The `CREATE TABLE` query contains these columns:
 "createdAt" TIMESTAMPTZ
 ```
 
-### 2. Run it on a database
+#### 2. Run it on a database
 
-Pass a connection string with `-c` to run the queries as well as save them. To try it with a disposable PostgreSQL in [Docker](https://docs.docker.com/get-started/get-docker/):
+Pass a connection string with `-c` to run the queries without printing SQL. Add `-o` or `-d` to save the queries too. To try it with a disposable PostgreSQL in [Docker](https://docs.docker.com/get-started/get-docker/):
 
 ```sh
 docker run --rm -d --name json-demo -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5499:5432 postgres:18-alpine
@@ -54,36 +67,47 @@ Wait a few seconds for it to start, then import the file and look at the table:
 
 ```sh
 bun start -c postgresql://postgres:postgres@127.0.0.1:5499/postgres examples/users.json
-docker exec json-demo psql -U postgres -c "TABLE users"
+docker exec json-demo psql -v ON_ERROR_STOP=1 -U postgres -c "TABLE users"
 ```
 
 Remove the demo database with `docker stop json-demo`.
 
-### 3. Import your own files
+### Import your own files
 
-Put your files in `collections/`, which Git ignores, and name each one after the table you want. Read the [known limits](#known-limits) first.
+Name each file after the table you want. In a clone, you can keep your files in `collections/`, which Git ignores. Read the [known limits](#known-limits) first.
 
 ```sh
-bun start collections/orders.json       # one file
-bun start collections/                  # every .json file in a directory
-bun start "collections/orders_*.json"   # a glob
+bunx json-to-postgresql collections/orders.json       # one file
+bunx json-to-postgresql collections/                  # every .json file in a directory
+bunx json-to-postgresql "collections/orders_*.json"   # a glob
 ```
 
-Paths are relative to the project directory. Absolute paths do not work.
+Use `bun start` in place of `bunx json-to-postgresql` to run these examples from a clone.
+To run a clone's CLI from another folder, call `bun /path/to/json-to-postgresql/src/cli.cjs` with your inputs.
 
 ## Options
 
 ```sh
-bun start [options] <files, directories or globs...>
+bunx json-to-postgresql [options] <files, directories or globs...>
 ```
 
 | Option | What it does | Default |
 | --- | --- | --- |
 | `-a`, `--action <action>` | What to generate. See [actions](#actions). | `createAndInsert` |
-| `-c`, `--connection <url>` | Runs the queries on this database: `postgresql://username:password@host:port/database` | Only saves the SQL |
+| `-c`, `--connection <url>` | Runs the queries on this database. Add `-o` or `-d` to also save them. | No connection |
+| `-o`, `--output <file>` | Replaces the file with one SQL script after the export succeeds. | Off |
+| `-d`, `--out-dir <folder>` | Saves individual queries in `create/`, `alter/` and `insert/` under this folder. | Off |
 | `-p`, `--primary <column>` | Primary key of the new table, and the column used to find rows that already exist | `id` |
 | `-r`, `--replace` | Updates rows that already exist. Without it, they are left as they are. | Off |
 | `-i`, `--ignore <columns>` | Columns to leave out, separated by commas: `-i password,notes` | None |
+
+Choose one of `-o` and `-d`. With neither, SQL goes to stdout unless you supplied `-c`.
+Omit an option entirely when you do not need it. `-c`, `-o` and `-d` require non-blank values.
+
+`-o` accepts a new path or an existing regular file. Exports refuse to overwrite inputs or existing `.json` files, and reject symbolic links, devices and named pipes as destinations. On Windows PowerShell 5.1, use `-o` to save SQL because shell redirection writes UTF-16.
+On Unix, new SQL files are private to the owner, and replacing a regular export preserves its permission bits.
+
+With `-d`, each input must have a distinct base name, ignoring case, even across folders. Stdout, `-o` and direct imports process same-name inputs in order against the same table, subject to the usual primary-key conflict rules.
 
 ### Actions
 
@@ -95,7 +119,7 @@ bun start [options] <files, directories or globs...>
 | `createAndInsert` | `create`, then inserts every detected column. |
 | `alterAndInsert` | `alter`, then inserts every detected column. |
 
-Action names are case-sensitive. An unknown action does nothing and still prints `Success!`.
+Action names are case-sensitive. An unknown action exits with an error before importing any files.
 
 ### Detected types
 
@@ -117,19 +141,26 @@ The table is named after the file, with the letters A to Z in lower case: `Users
 
 ### Running the saved files
 
-Run the files whole, and make `psql` stop at the first error:
+Run the files whole, and make `psql` stop at the first error.
 
 ```sh
+psql -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -f users.sql
 psql -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -f queries/create/users.sql -f queries/insert/users_1.sql
 ```
 
-**Keep `ON_ERROR_STOP=1`, above all when you run create and insert in one transaction.** Each file starts with a line that sets the encoding to UTF-8, and the quoting depends on it. That line has no effect after an error in the same transaction, and a hostile file can cause such an error. Without `ON_ERROR_STOP=1`, `psql` keeps reading. If its own encoding is not UTF-8, it could then run parts of the file as SQL or as commands on your computer.
+Stdout and `-o` already put the import in a transaction. Use plain `psql` with `ON_ERROR_STOP=1`. With `psql -1 -f -`, a producer killed during a pipe can leave part of the import behind because `psql` commits its own transaction when the pipe ends. The individual `-d` files can be run separately and have no shared transaction.
 
-Do not pass the content of a file to `psql -c`. The encoding line comes too late there, and text can be stored wrongly.
+Direct imports with `-c` execute each statement separately. If one fails, PostgreSQL can keep earlier changes.
+
+Each script starts with `SET client_encoding = 'UTF8';`. This version writes ASCII SQL with PostgreSQL escapes for characters outside ASCII, so file names, keys and values remain data even if the encoding setting rolls back. Regenerate SQL files from earlier versions before running them.
 
 ## Known limits
 
-File names, JSON keys and values are quoted in the SQL, so they are stored as data and not run. When you run the saved files yourself, this depends on [how you run them](#running-the-saved-files). A file still decides which table and columns are created or changed, and `-r` overwrites rows. Generate the SQL without `-c` and review it when you are not sure about a file.
+A file still decides which table and columns are created or changed, and `-r` overwrites rows. Generate and review the SQL when you are unsure about a file.
+
+The CLI reads each JSON input in full and keeps the parsed inputs in memory to determine the column types and validate a whole script before exporting. It generates and writes SQL one chunk at a time.
+
+Use a UTF-8 database for Unicode data. PostgreSQL databases using `SQL_ASCII` cannot decode the Unicode escapes used by this CLI for non-ASCII text and names.
 
 Your data needs this shape:
 
@@ -149,12 +180,13 @@ Some values need attention:
 
 Tables are found and created through the `search_path` of the connection, which is usually the `public` schema.
 
+With `-d`, a successful insert removes unused numbered insert files it can verify it generated for that input file name. Older files without the verification marker and files you edit or rename are kept.
+
 ## Planned
 
 - Detection of table constraints, and more of the table structure, when not creating the table
 - Interactive config for confirming or changing types after JSON auto-detection
 - More flags (dynamic indexing, specifying types, etc.)
-- npm package and npx/bunx usage
 - GUI (maybe?)
 
 ## Community and contributing

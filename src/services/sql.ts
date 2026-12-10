@@ -1,29 +1,32 @@
 import { Client } from "pg";
 
 /**
- * The first line of every saved file. The quoting below is only right when the file is read as
- * UTF-8, and psql takes its encoding from the environment unless the file declares one.
- * It needs its own line: psql applies it to the lines that come after.
+ * The first line of every script. Escapes keep SQL ASCII even if this setting is rolled back.
  */
 export const FILE_HEADER = "SET client_encoding = 'UTF8';\n";
 
 /**
- * Line breaks and other control characters are written as escapes, because editors, Git and
- * Windows tools can change them in a saved file.
+ * Escape control characters and non-ASCII code points so a different client encoding cannot
+ * change SQL token boundaries.
  */
-const CONTROL_CHARACTERS = /[\u0001-\u001f\u007f]/g;
-const toHex = (character: string) =>
-	character.charCodeAt(0).toString(16).padStart(4, "0");
+const NON_PRINTABLE_ASCII = /[^\x20-\x7e]/gu;
+const hex = (codePoint: number, width: number) =>
+	codePoint.toString(16).padStart(width, "0");
 
 /** Quotes a table or column name, so that nothing in it can be read as SQL. */
 export const quoteIdentifier = (name: string): string => {
 	const quoted = Client.prototype.escapeIdentifier(assertStorable(name));
-	if (name.search(CONTROL_CHARACTERS) < 0) return quoted;
+	if (name.search(NON_PRINTABLE_ASCII) < 0) return quoted;
 	return (
 		"U&" +
 		quoted
 			.replace(/\\/g, "\\\\")
-			.replace(CONTROL_CHARACTERS, (x) => `\\${toHex(x)}`)
+			.replace(NON_PRINTABLE_ASCII, (character) => {
+				const codePoint = character.codePointAt(0)!;
+				return codePoint <= 0xffff
+					? `\\${hex(codePoint, 4)}`
+					: `\\+${hex(codePoint, 6)}`;
+			})
 	);
 };
 
@@ -32,14 +35,27 @@ export const quoteLiteral = (value: string): string => {
 	const quoted = Client.prototype
 		.escapeLiteral(assertStorable(value))
 		.trimStart();
-	if (value.search(CONTROL_CHARACTERS) < 0) return quoted;
+	if (value.search(NON_PRINTABLE_ASCII) < 0) return quoted;
 	return (
 		(quoted.startsWith("E") ? "" : "E") +
-		quoted.replace(CONTROL_CHARACTERS, (x) =>
-			x === "\n" ? "\\n" : `\\u${toHex(x)}`
-		)
+		quoted.replace(NON_PRINTABLE_ASCII, (character) => {
+			if (character === "\n") return "\\n";
+			const codePoint = character.codePointAt(0)!;
+			return codePoint <= 0xffff
+				? `\\u${hex(codePoint, 4)}`
+				: `\\U${hex(codePoint, 8)}`;
+		})
 	);
 };
+
+export function quoteJson(value: unknown): string {
+	return quoteLiteral(
+		JSON.stringify(value, (key, member) => {
+			assertStorable(key);
+			return typeof member === "string" ? assertStorable(member) : member;
+		})
+	);
+}
 
 /**
  * PostgreSQL text has no NUL character, and UTF-8 has no unpaired surrogates.

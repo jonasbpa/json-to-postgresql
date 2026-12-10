@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { ImportService } from "@src/services/ImportService";
+import { writeScript } from "@src/services/output";
 import { Column } from "@src/types/Column";
-import { importRows, readQuery, removeTestFiles } from "@test/helpers";
+import {
+	importRows,
+	queryPath,
+	readQuery,
+	removeTestFiles
+} from "@test/helpers";
 
 afterEach(removeTestFiles);
 
@@ -129,7 +135,13 @@ describe("values", () => {
 	test("text PostgreSQL cannot store is refused", () => {
 		for (const bad of ["a\u0000b", "a\ud800b"])
 			expect(() => literal(bad, "TEXT")).toThrow("cannot be stored");
-		expect(literal("😀", "TEXT")).toBe("'😀'");
+		expect(literal("😀", "TEXT")).toBe("E'\\U0001f600'");
+		expect(() => literal({ child: ["\u0000"] }, "JSONB")).toThrow(
+			"cannot be stored"
+		);
+		expect(() => literal({ "\ud800": 1 }, "JSONB")).toThrow(
+			"cannot be stored"
+		);
 	});
 
 	test("a number or boolean in a text column is refused", () => {
@@ -225,6 +237,56 @@ describe("detected types", () => {
 });
 
 describe("saved files", () => {
+	test("a handled error writes ROLLBACK after the last successful statement", async () => {
+		const chunks: string[] = [];
+		await expect(
+			writeScript(
+				async (chunk) => {
+					chunks.push(chunk);
+				},
+				async (write) => {
+					await write("SELECT 1;\n");
+					throw new Error("write failed");
+				}
+			)
+		).rejects.toThrow("write failed");
+		expect(chunks.join("")).toBe(`${HEADER}BEGIN;\nSELECT 1;\nROLLBACK;\n`);
+	});
+
+	test("smaller imports remove only unchanged generated chunks of the same table", async () => {
+		const rows = Array.from({ length: 20_001 }, (_, index) => ({
+			id: index + 1
+		}));
+		const otherTable = `${NAME}_2`;
+		await importRows(NAME, rows);
+		await importRows(otherTable, rows.slice(0, 1));
+
+		const edited = `${await readQuery("insert", NAME, 3)}-- local edit\n`;
+		const renamed = await readQuery("insert", NAME, 2);
+		const manual = `${HEADER}SELECT 1;\n`;
+		const other = await readQuery("insert", otherTable);
+		await Bun.write(queryPath("insert", NAME, 3), edited);
+		await Bun.write(queryPath("insert", NAME, 4), renamed);
+		await Bun.write(queryPath("insert", NAME, 5), manual);
+
+		await importRows(NAME, [{ id: 2 }], { action: "create" });
+		expect(await Bun.file(queryPath("insert", NAME, 2)).exists()).toBe(
+			true
+		);
+		await importRows(NAME, [{ id: 2 }]);
+		expect(await readQuery("insert", NAME)).toContain("VALUES (2)");
+		expect(await Bun.file(queryPath("insert", NAME, 2)).exists()).toBe(
+			false
+		);
+		expect(await readQuery("insert", NAME, 3)).toBe(edited);
+		expect(await readQuery("insert", NAME, 4)).toBe(renamed);
+		expect(await readQuery("insert", NAME, 5)).toBe(manual);
+		expect(await readQuery("insert", otherTable)).toBe(other);
+
+		await importRows(NAME, [], { action: "insert" });
+		expect(await Bun.file(queryPath("insert", NAME)).exists()).toBe(false);
+	});
+
 	test("every file declares its encoding on the first line", async () => {
 		const rows = Array.from({ length: 10_001 }, (_, i) => ({ id: i + 1 }));
 		await importRows(NAME, rows);

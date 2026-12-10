@@ -8,6 +8,8 @@ import {
 	test
 } from "bun:test";
 import { Client } from "pg";
+import path from "node:path";
+import { readdir } from "node:fs/promises";
 import { ImportConfig } from "@src/types/ImportConfig";
 import {
 	importRows,
@@ -242,14 +244,46 @@ describe.skipIf(!serverUrl)("PostgreSQL", () => {
 
 	// The pg driver always uses UTF-8, but psql takes its encoding from the environment.
 	describe.skipIf(!psqlPath)("saved files in psql", () => {
-		const runFile = async (encoding: string, file: string) => {
-			// Only the content matters here, and psql on Windows cannot open every file name
-			const copy = queryPath("create", `${PREFIX}_copy`);
-			await Bun.write(copy, await Bun.file(file).text());
+		const root = path.join(__dirname, "..");
+		const cliCommand = (name: string, ...args: string[]) => [
+			process.execPath,
+			path.join(root, "src/cli.cjs"),
+			path.join(root, "collections", `${name}.json`),
+			...args
+		];
+		const runCli = (name: string, ...args: string[]) => {
+			const result = Bun.spawnSync({
+				cmd: cliCommand(name, ...args),
+				stderr: "pipe",
+				stdout: "pipe"
+			});
+			return {
+				stdout: result.stdout.toString(),
+				stderr: result.stderr.toString(),
+				exitCode: result.exitCode
+			};
+		};
+		const runPsql = async (
+			encoding: string,
+			args: string[],
+			input?: string | ReadableStream<Uint8Array>,
+			quiet = true
+		) => {
 			const psql = Bun.spawn(
-				[psqlPath!, "-X", "-q", "-d", connString, "-f", copy],
+				[
+					psqlPath!,
+					"-X",
+					...(quiet ? ["-q"] : []),
+					"-d",
+					connString,
+					...args
+				],
 				{
 					env: { ...process.env, PGCLIENTENCODING: encoding },
+					stdin:
+						typeof input === "string"
+							? Buffer.from(input)
+							: (input ?? "ignore"),
 					stdout: "pipe",
 					stderr: "pipe"
 				}
@@ -259,7 +293,14 @@ describe.skipIf(!serverUrl)("PostgreSQL", () => {
 				Bun.readableStreamToText(psql.stderr),
 				psql.exited
 			]);
-			expect({ stdout, stderr, exitCode }).toEqual({
+			return { stdout, stderr, exitCode };
+		};
+
+		const runFile = async (encoding: string, file: string) => {
+			// Only the content matters here, and psql on Windows cannot open every file name
+			const copy = queryPath("create", `${PREFIX}_copy`);
+			await Bun.write(copy, await Bun.file(file).text());
+			expect(await runPsql(encoding, ["-f", copy])).toEqual({
 				stdout: "",
 				stderr: "",
 				exitCode: 0
@@ -297,8 +338,152 @@ describe.skipIf(!serverUrl)("PostgreSQL", () => {
 				await runFile(encoding, queryPath("insert", name));
 				expect(await tables()).toEqual([name]);
 				expect(await rows(name)).toEqual(data);
+
+				const createFile = queryPath("create", name);
+				const insertFile = queryPath("insert", name);
+				for (const file of [
+					createFile,
+					queryPath("alter", name),
+					insertFile
+				])
+					expect(await Bun.file(file).text()).toMatch(
+						/^[\x00-\x7f]+$/
+					);
+				const script = runCli(name);
+				expect(script.exitCode).toBe(0);
+				expect(script.stdout).toMatch(/^[\x00-\x7f]+$/);
+				const output = queryPath("create", `${PREFIX}_script`);
+				expect(runCli(name, "-o", output).exitCode).toBe(0);
+				expect(await Bun.file(output).text()).toBe(script.stdout);
+
+				await db.query(`DROP TABLE "${name}"`);
+				expect(await runPsql(encoding, [], script.stdout)).toEqual({
+					stdout: "",
+					stderr: "",
+					exitCode: 0
+				});
+				expect(await rows(name)).toEqual(data);
+
+				await db.query(`DROP TABLE "${name}"`);
+				await runFile(encoding, output);
+				expect(await rows(name)).toEqual(data);
+
+				// An existing type with the same name makes CREATE TABLE fail at the server.
+				await db.query(
+					`DROP TABLE "${name}"; CREATE TYPE "${name}" AS ENUM ('reserved')`
+				);
+				const batchCreate = queryPath(
+					"create",
+					`${PREFIX}_batch_create`
+				);
+				const batchInsert = queryPath(
+					"insert",
+					`${PREFIX}_batch_insert`
+				);
+				await Bun.write(batchCreate, Bun.file(createFile));
+				await Bun.write(batchInsert, Bun.file(insertFile));
+				for (const stop of [[], ["-v", "ON_ERROR_STOP=1"]]) {
+					const executions: [string[], string?][] = [
+						[[], script.stdout],
+						[["-f", output]],
+						[["-1", "-f", output]],
+						[["-1", "-f", "-"], script.stdout],
+						[["-1", "-f", batchCreate, "-f", batchInsert]]
+					];
+					for (const [args, input] of executions) {
+						const result = await runPsql(
+							encoding,
+							[...stop, ...args],
+							input
+						);
+						expect(result.exitCode).toBe(stop.length ? 3 : 0);
+						expect(result.stdout).toBe("");
+						expect(result.stderr).toContain("already exists");
+						expect(result.stderr).not.toMatch(
+							/invalid byte sequence|invalid command/
+						);
+						expect(await tables()).toEqual([]);
+					}
+				}
 			});
 		}
+
+		test("a failed connected export keeps the previous file and removes its temporary file", async () => {
+			const output = queryPath("create", `${PREFIX}_export`);
+			const directory = path.dirname(output);
+			await importRows("jtp_test", [{ id: 1 }]);
+			await db.query("CREATE TYPE jtp_test AS ENUM ('reserved')");
+			await Bun.write(output, "previous export\n");
+			const entries = await readdir(directory);
+			const actual = runCli("jtp_test", "-c", connString, "-o", output);
+			expect(actual.exitCode).toBe(1);
+			expect(actual.stdout).toBe("");
+			expect(actual.stderr).toContain("already exists");
+			expect(await Bun.file(output).text()).toBe("previous export\n");
+			expect(await readdir(directory)).toEqual(entries);
+		});
+
+		test("plain psql rolls back when the SQL producer is killed mid-stream", async () => {
+			const table = "jtp_test_interrupted";
+			const data = Array.from({ length: 30_000 }, (_, index) => ({
+				id: index + 1,
+				label: "sample".repeat(24)
+			}));
+			await Bun.write(
+				path.join(root, "collections", `${table}.json`),
+				JSON.stringify(data)
+			);
+			const producer = Bun.spawn(cliCommand(table), {
+				stdout: "pipe",
+				stderr: "ignore"
+			});
+			const reader = producer.stdout.getReader();
+			const relay = new TransformStream<Uint8Array, Uint8Array>();
+			const writer = relay.writable.getWriter();
+			const imported = runPsql(
+				"UTF8",
+				["-v", "ON_ERROR_STOP=1"],
+				relay.readable,
+				false
+			);
+			const insertEnd = "DO NOTHING;\n";
+			let tail = "";
+			try {
+				while (true) {
+					const next = await reader.read();
+					if (next.done)
+						throw new Error(
+							"The SQL process exited before the first INSERT."
+						);
+					const sql =
+						tail + Buffer.from(next.value).toString("ascii");
+					const end = sql.indexOf(insertEnd);
+					if (end >= 0) {
+						await writer.write(
+							next.value.subarray(
+								0,
+								end + insertEnd.length - tail.length
+							)
+						);
+						break;
+					}
+					await writer.write(next.value);
+					tail = sql.slice(1 - insertEnd.length);
+				}
+			} finally {
+				producer.kill("SIGKILL");
+				await reader.cancel();
+				await writer.close();
+			}
+			expect(await producer.exited).not.toBe(0);
+			const result = await imported;
+			expect(result).toEqual({
+				stdout: "SET\nBEGIN\nCREATE TABLE\nINSERT 0 10000\n",
+				stderr: "",
+				exitCode: 0
+			});
+			expect(await tables()).toEqual([]);
+		}, 15_000);
 
 		test("a later insert file works on its own", async () => {
 			const many = Array.from({ length: 10_001 }, (_, i) => ({

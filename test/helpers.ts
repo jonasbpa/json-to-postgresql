@@ -31,6 +31,7 @@ export async function importRows(
 		filePath: [`collections/${name}.json`],
 		action: "createAndInsert",
 		primaryKey: "id",
+		outDir: path.join(root, "queries"),
 		...config
 	}).exec();
 }
