@@ -15,7 +15,9 @@
     "bin": {
         "json-to-postgresql": "src/cli.cjs"
     },
-    "files": ["src"],
+    "files": [
+        "src"
+    ],
     "publishConfig": {
         "access": "public",
         "registry": "https://registry.npmjs.org/"

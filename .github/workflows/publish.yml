@@ -1,0 +1,115 @@
+name: Publish to npm
+
+# Called by release.yml. The run can be on a later commit than the release, so every job checks out
+# the commit of the release tag.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Tag of an existing GitHub release, for example v4.0.1
+        required: true
+        type: string
+
+permissions: {}
+
+# Two runs for the same tag wait for each other. The second one finds the version on npm and stops.
+concurrency:
+  group: npm-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: Validate release tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.release.outputs.sha }}
+      version: ${{ steps.release.outputs.version }}
+      dist-tag: ${{ steps.release.outputs.dist-tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Check package version, tag and release
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          version=$(bun -p 'require("./package.json").version')
+          if [[ "$TAG" != "v$version" ]]; then
+            printf "Release tag %s does not match package version %s.\n" "$TAG" "$version" >&2
+            exit 1
+          fi
+          # Only published releases have this endpoint. It fails for a draft or a tag without one.
+          prerelease=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .prerelease)
+          dist_tag=latest
+          if [[ "$prerelease" == true || "$version" == *-* ]]; then
+            dist_tag=next
+          fi
+          sha=$(git rev-parse HEAD)
+          printf "sha=%s\nversion=%s\ndist-tag=%s\n" "$sha" "$version" "$dist_tag" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: tag
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.tag.outputs.sha }}
+
+  publish:
+    name: Publish to npm
+    needs: [tag, verify]
+    # The maintainer publishes the first version by hand.
+    if: ${{ needs.tag.outputs.version != '4.0.0' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: npm-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.tag.outputs.sha }}
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Publish a new version with provenance
+        shell: bash
+        env:
+          VERSION: ${{ needs.tag.outputs.version }}
+          DIST_TAG: ${{ needs.tag.outputs.dist-tag }}
+        run: |
+          versions=$(npm view json-to-postgresql versions --json --prefer-online --registry https://registry.npmjs.org)
+          published=$(printf "%s" "$versions" | bun -e '
+            const versions = [await Bun.stdin.json()].flat();
+            if (versions.length === 0 || versions.some((version) => typeof version !== "string"))
+              throw new Error("npm returned an invalid version list");
+            console.log(versions.includes(process.env.VERSION));
+          ')
+          if [[ "$published" == true ]]; then
+            printf "json-to-postgresql@%s is already published.\n" "$VERSION"
+            exit 0
+          fi
+          bun pm pack --ignore-scripts --destination "$RUNNER_TEMP"
+          npm publish "$RUNNER_TEMP/json-to-postgresql-$VERSION.tgz" --access public --tag "$DIST_TAG" --provenance --ignore-scripts

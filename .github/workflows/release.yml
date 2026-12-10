@@ -1,101 +1,61 @@
-name: Release to npm
+name: Release
 
+# Release Please keeps a release pull request open with the next version and its CHANGELOG.md entry.
+# Merging it tags vX.Y.Z, creates the GitHub release and publishes to npm through publish.yml.
+#
+# npm trusted publishing checks the name of the workflow that starts the run, not of the one it
+# calls. Every way to publish starts here, so npm only needs to trust release.yml.
 on:
+  push:
+    branches: [master]
+  # Releases published by hand. A release created with GITHUB_TOKEN does not start this event.
   release:
     types: [published]
 
 permissions: {}
 
-concurrency:
-  group: npm-release-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
-  tag:
-    name: Validate release tag
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    outputs:
-      version: ${{ steps.release.outputs.version }}
-      dist-tag: ${{ steps.release.outputs.dist-tag }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: .bun-version
-
-      - name: Check package version and tag
-        id: release
-        shell: bash
-        env:
-          PRERELEASE: ${{ github.event.release.prerelease }}
-        run: |
-          version=$(bun -p 'require("./package.json").version')
-          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
-            printf "Release tag %s does not match package version %s.\n" "$GITHUB_REF_NAME" "$version" >&2
-            exit 1
-          fi
-          dist_tag=latest
-          if [[ "$PRERELEASE" == true || "$version" == *-* ]]; then
-            dist_tag=next
-          fi
-          printf "version=%s\ndist-tag=%s\n" "$version" "$dist_tag" >> "$GITHUB_OUTPUT"
-
-  verify:
-    needs: tag
-    permissions:
-      contents: read
-    uses: ./.github/workflows/ci.yml
-
-  publish:
-    name: Publish to npm
-    needs: [tag, verify]
-    # The maintainer publishes the first version by hand.
-    if: ${{ needs.tag.outputs.version != '4.0.0' }}
+  release-please:
+    name: Release Please
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    environment: npm-release
+    # One run at a time. Never cancel one halfway through tagging.
+    concurrency:
+      group: release-please
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          token: ${{ github.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  publish:
+    name: Publish the new release
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
     permissions:
       contents: read
       id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
+    uses: ./.github/workflows/publish.yml
+    with:
+      tag: ${{ needs.release-please.outputs.tag_name }}
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: .bun-version
-
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '24'
-          registry-url: https://registry.npmjs.org
-          package-manager-cache: false
-
-      - name: Publish a new version with provenance
-        shell: bash
-        env:
-          VERSION: ${{ needs.tag.outputs.version }}
-          DIST_TAG: ${{ needs.tag.outputs.dist-tag }}
-        run: |
-          versions=$(npm view json-to-postgresql versions --json --prefer-online --registry https://registry.npmjs.org)
-          published=$(printf "%s" "$versions" | bun -e '
-            const versions = [await Bun.stdin.json()].flat();
-            if (versions.length === 0 || versions.some((version) => typeof version !== "string"))
-              throw new Error("npm returned an invalid version list");
-            console.log(versions.includes(process.env.VERSION));
-          ')
-          if [[ "$published" == true ]]; then
-            printf "json-to-postgresql@%s is already published.\n" "$VERSION"
-            exit 0
-          fi
-          bun pm pack --ignore-scripts --destination "$RUNNER_TEMP"
-          npm publish "$RUNNER_TEMP/json-to-postgresql-$VERSION.tgz" --access public --tag "$DIST_TAG" --provenance --ignore-scripts
+  publish-manual:
+    name: Publish a release made by hand
+    if: github.event_name == 'release'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/publish.yml
+    with:
+      tag: ${{ github.event.release.tag_name }}

@@ -12,10 +12,14 @@ reviews:
   auto_review:
     enabled: true
     drafts: false
+    ignore_title_keywords:
+      - 'chore: release'
 
   path_filters:
     - '!bun.lock'
     - '!dist/**'
+    - '!CHANGELOG.md'
+    - '!.release-please-manifest.json'
 
   path_instructions:
     - path: 'src/**'
