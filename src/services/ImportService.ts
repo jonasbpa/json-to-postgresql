@@ -1,11 +1,19 @@
 import path from "path";
-import { readdir } from "node:fs/promises";
+import { mkdir, readdir } from "node:fs/promises";
 import { BunFile, Glob } from "bun";
 import { Column, ColumnType } from "../types/Column";
 import { ImportConfig } from "../types/ImportConfig";
 import { DatabaseService } from "./DatabaseService";
 import { markInsertFile, removeStaleInsertFiles } from "./insertFiles";
-import { writeScript, writeScriptFile, writeStdout } from "./output";
+import {
+	protectInputs,
+	validateOutputDirectory,
+	writeFileAtomically,
+	writeScript,
+	writeScriptFile,
+	writeStdout,
+	type ValidateOutput
+} from "./output";
 import { FILE_HEADER, quoteIdentifier, quoteJson, quoteLiteral } from "./sql";
 
 /** Number types from narrow to wide. A column is only ever changed to a wider one. */
@@ -19,12 +27,18 @@ const NUMBER_TYPES = [
 ];
 const numberRank = (type: string) => NUMBER_TYPES.indexOf(type.toLowerCase());
 const CHUNK_SIZE = 10_000;
+const insertPath = (fileName: string, chunk: number) =>
+	`insert/${fileName}_${chunk}.sql`;
 
 type Input = {
+	sourcePath: string;
 	fileName: string;
 	tableName: string;
 	content: object[];
 	columns: Column[];
+	createPath?: string;
+	alterPath?: string;
+	insertCount: number;
 };
 
 export class ImportService {
@@ -46,30 +60,33 @@ export class ImportService {
 				);
 
 			if (outDir) {
-				await this.importFiles(
-					inputs,
-					undefined,
-					path.resolve(this.cwd, outDir)
+				const directory = path.resolve(this.cwd, outDir);
+				const validate = await protectInputs(
+					inputs.map((input) => input.sourcePath)
 				);
-			} else if (outputFile || !this.databaseService) {
-				// Validate all local SQL before writing the first byte. Reuse the parsed input
-				// and discard each query so the output never accumulates in memory.
-				if (!this.databaseService)
-					for (const input of inputs)
-						for await (const query of this.queries(input)) {
-							void query;
-						}
-
-				const run = (write: (sql: string) => Promise<void>) =>
-					this.importFiles(inputs, write);
-				if (outputFile)
-					await writeScriptFile(
-						path.resolve(this.cwd, outputFile),
-						run
-					);
-				else await writeScript(writeStdout, run);
-			} else {
+				await this.validateBatch(directory, inputs, validate);
+				if (!this.databaseService) await this.preflightQueries(inputs);
+				await this.importFiles(inputs, undefined, {
+					directory,
+					validate
+				});
+			} else if (outputFile) {
+				const destination = path.resolve(this.cwd, outputFile);
+				const validate = await protectInputs(
+					inputs.map((input) => input.sourcePath)
+				);
+				await validate(destination);
+				if (!this.databaseService) await this.preflightQueries(inputs);
+				await writeScriptFile(destination, validate, (write) =>
+					this.importFiles(inputs, write)
+				);
+			} else if (this.databaseService) {
 				await this.importFiles(inputs);
+			} else {
+				await this.preflightQueries(inputs);
+				await writeScript(writeStdout, (write) =>
+					this.importFiles(inputs, write)
+				);
 			}
 		} finally {
 			await this.databaseService?.close();
@@ -79,7 +96,8 @@ export class ImportService {
 	private async prepareInputs(): Promise<Input[]> {
 		const inputs: Input[] = [];
 		for (const file of await this.getAllFiles()) {
-			const fileName = path.parse(file.name!).name;
+			const sourcePath = file.name!;
+			const fileName = path.parse(sourcePath).name;
 			const tableName = ImportService.getTableName(fileName);
 			const content: unknown = await file.json();
 			if (
@@ -93,10 +111,20 @@ export class ImportService {
 					`${JSON.stringify(fileName)}: expected an array of objects.`
 				);
 			inputs.push({
+				sourcePath,
 				fileName,
 				tableName,
 				content,
-				columns: this.generateColumns(content)
+				columns: this.generateColumns(content),
+				createPath: this.config.action?.startsWith("create")
+					? `create/${fileName}.sql`
+					: undefined,
+				alterPath: this.config.action?.startsWith("alter")
+					? `alter/${fileName}.sql`
+					: undefined,
+				insertCount: this.shouldInsert
+					? Math.ceil(content.length / CHUNK_SIZE)
+					: 0
 			});
 		}
 		if (inputs.length === 0)
@@ -111,46 +139,99 @@ export class ImportService {
 		);
 	}
 
+	private async preflightQueries(inputs: Input[]) {
+		// Reuse the parsed inputs and discard each query; the whole output never accumulates.
+		for (const input of inputs)
+			for await (const query of this.queries(input)) void query;
+	}
+
+	private async validateBatch(
+		directory: string,
+		inputs: Input[],
+		validate: ValidateOutput
+	) {
+		const names = new Map<string, string>();
+		for (const { fileName, sourcePath } of inputs) {
+			const key = fileName.normalize("NFC").toUpperCase();
+			const other = names.get(key);
+			if (other)
+				throw new Error(
+					`Inputs ${JSON.stringify(other)} and ${JSON.stringify(sourcePath)} use the same batch output name.`
+				);
+			names.set(key, sourcePath);
+		}
+
+		await validateOutputDirectory(directory);
+		if (this.shouldInsert)
+			await validateOutputDirectory(path.join(directory, "insert"));
+		for (const { fileName, createPath, alterPath, insertCount } of inputs) {
+			for (const filePath of [createPath, alterPath]) {
+				if (!filePath) continue;
+				const destination = path.join(directory, filePath);
+				await validateOutputDirectory(path.dirname(destination));
+				await validate(destination);
+			}
+			for (let chunk = 1; chunk <= insertCount; chunk++)
+				await validate(
+					path.join(directory, insertPath(fileName, chunk))
+				);
+		}
+	}
+
 	private async importFiles(
 		inputs: Input[],
 		write?: (sql: string) => Promise<void>,
-		outDir?: string
+		batch?: { directory: string; validate: ValidateOutput }
 	) {
 		for (const input of inputs) {
 			for await (const { filePath, query } of this.queries(input)) {
-				if (outDir) {
+				if (batch) {
 					const sql = `${FILE_HEADER}${query}\n`;
-					await Bun.write(
-						path.join(outDir, filePath),
-						filePath.startsWith("insert/")
-							? markInsertFile(path.basename(filePath), sql)
-							: sql
+					const contents = filePath.startsWith("insert/")
+						? markInsertFile(path.basename(filePath), sql)
+						: sql;
+					const destination = path.join(batch.directory, filePath);
+					const directory = path.dirname(destination);
+					await validateOutputDirectory(directory);
+					await mkdir(directory, { recursive: true });
+					await writeFileAtomically(
+						destination,
+						batch.validate,
+						(save) => save(contents)
 					);
 				}
 				if (write) await write(`${query}\n`);
 				if (this.databaseService)
 					await this.databaseService.query(query);
 			}
-			if (outDir && this.shouldInsert)
+			if (batch && this.shouldInsert)
 				await removeStaleInsertFiles(
-					outDir,
+					batch.directory,
 					input.fileName,
-					Math.ceil(input.content.length / CHUNK_SIZE)
+					input.insertCount
 				);
 		}
 	}
 
-	private async *queries({ fileName, tableName, columns, content }: Input) {
-		if (this.config.action?.startsWith("create"))
+	private async *queries({
+		fileName,
+		tableName,
+		columns,
+		content,
+		createPath,
+		alterPath,
+		insertCount
+	}: Input) {
+		if (createPath)
 			yield {
-				filePath: `create/${fileName}.sql`,
+				filePath: createPath,
 				query: ImportService.createTableQuery(tableName, columns)
 			};
-		if (this.config.action?.startsWith("alter")) {
+		if (alterPath) {
 			const existingColumns =
 				await this.databaseService?.getTableColumns(tableName);
 			yield {
-				filePath: `alter/${fileName}.sql`,
+				filePath: alterPath,
 				query: ImportService.alterTableQuery(
 					tableName,
 					columns,
@@ -158,7 +239,7 @@ export class ImportService {
 				)
 			};
 		}
-		if (!this.shouldInsert || content.length === 0) return;
+		if (insertCount === 0) return;
 
 		// For pure insert (no create/alter), filter to only columns that exist in the DB.
 		const insertColumns =
@@ -173,11 +254,11 @@ export class ImportService {
 		const replacements =
 			this.config.shouldReplace &&
 			ImportService.getReplacers(insertColumns);
-		for (let i = 0; i < content.length; i += CHUNK_SIZE) {
-			const chunk = content.slice(i, i + CHUNK_SIZE);
-			const chunkIndex = Math.floor(i / CHUNK_SIZE) + 1;
+		for (let chunkIndex = 1; chunkIndex <= insertCount; chunkIndex++) {
+			const offset = (chunkIndex - 1) * CHUNK_SIZE;
+			const chunk = content.slice(offset, offset + CHUNK_SIZE);
 			yield {
-				filePath: `insert/${fileName}_${chunkIndex}.sql`,
+				filePath: insertPath(fileName, chunkIndex),
 				query:
 					`INSERT INTO ${quoteIdentifier(tableName)}(${insertColumns.map((x) => x.quotedKey).join(", ")}) ` +
 					`VALUES ${this.getInsertsFromContent(chunk, insertColumns)}\n` +
@@ -217,6 +298,7 @@ export class ImportService {
 		const files: BunFile[] = [];
 
 		for (const filePath of this.config.filePath) {
+			const before = files.length;
 			if (filePath.includes("*")) {
 				const pattern =
 					path.sep === "\\" ? filePath.replace(/\\/g, "/") : filePath;
@@ -232,6 +314,10 @@ export class ImportService {
 						continue;
 					files.push(file);
 				}
+				if (files.length === before)
+					throw new Error(
+						`No JSON files matched ${JSON.stringify(filePath)}.`
+					);
 				continue;
 			}
 
@@ -249,15 +335,16 @@ export class ImportService {
 					}
 					files.push(file);
 				}
+				if (files.length === before)
+					throw new Error(
+						`No JSON files found in ${JSON.stringify(filePath)}.`
+					);
 				continue;
 			}
-			if (
-				!(await file.exists()) ||
-				!stat.isFile() ||
-				!file.type.includes("application/json")
-			) {
-				continue;
-			}
+			if (!stat.isFile() || !file.type.includes("application/json"))
+				throw new Error(
+					`Input must be a JSON file: ${JSON.stringify(filePath)}.`
+				);
 			files.push(file);
 		}
 

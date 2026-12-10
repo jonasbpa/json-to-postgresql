@@ -17,6 +17,7 @@ Versions follow `package.json`. They have no Git tags or GitHub releases, so the
 **Changed behavior**
 
 - **Breaking:** SQL now goes to stdout by default. With `-c`, the CLI runs the import without printing or saving SQL. Add `-d queries` to keep the previous file layout, with or without `-c`. Messages now go to stderr.
+- Use a UTF-8 database when migrating imports with non-ASCII data from `SQL_ASCII` databases, which cannot decode the new Unicode escapes.
 - Input and output paths use the current working directory. Run `bun start` at the clone root to keep using the clone's `examples/` and `collections/` paths.
 - Number columns are `INTEGER`, `BIGINT` or `NUMERIC`, depending on their values. They were always `INTEGER`, which rounded decimals.
 - Columns that only have `null`, `false`, `0` or empty text are no longer left out. With only `null`, the type is `TEXT`. With `-r`, these values now replace the ones in the table. Use `-i` to leave a column out.
@@ -30,6 +31,8 @@ Versions follow `package.json`. They have no Git tags or GitHub releases, so the
 
 - Absolute paths work for files, directories and globs.
 - Unknown actions exit with an error before importing any files.
+- Blank `-c`, `-o` and `-d` values fail before SQL is printed or run. Explicit non-JSON inputs and patterns that match no JSON files also fail.
+- SQL exports refuse to overwrite inputs, existing `.json` files, or destinations that are not regular files. Batch mode rejects duplicate base names before writing any output.
 - With `-d`, a smaller import removes unused insert chunks from the previous import. Only unchanged files with the tool's verification marker for that input file name are removed.
 - Double quotes in text are kept. They became single quotes.
 - Line breaks and other control characters are written as escapes, so editors and Windows tools cannot change them in a saved file.

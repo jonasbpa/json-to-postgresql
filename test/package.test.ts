@@ -1,5 +1,14 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import {
+	chmod,
+	link,
+	lstat,
+	mkdir,
+	mkdtemp,
+	readdir,
+	rm,
+	symlink
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "pg";
@@ -29,6 +38,13 @@ const bunx = (args: string[], exitCode = 0) =>
 		exitCode
 	);
 
+function expectFailure(args: string[], diagnostic: string) {
+	const { stdout, stderr } = bunx(args, 1);
+	expect(stdout).toBe("");
+	expect(stderr).toContain(diagnostic);
+	expect(stderr).not.toContain("Success!");
+}
+
 beforeAll(async () => {
 	temp = await mkdtemp(path.join(tmpdir(), "jtp-pack-"));
 	caller = path.join(temp, "pasta de execução");
@@ -43,7 +59,7 @@ afterAll(async () => {
 });
 
 test("the tarball contains only runtime files, a README and the MIT license", () => {
-	const { stdout } = run(["tar", "-tf", archive], temp);
+	const { stdout } = run(["tar", "-tf", path.basename(archive)], temp);
 	expect(stdout.trim().split(/\r?\n/).sort()).toEqual([
 		"package/LICENSE",
 		"package/README.md",
@@ -64,7 +80,7 @@ test("the packed launcher gives Node users a Bun diagnostic", async () => {
 	const node = Bun.which("node");
 	if (!node)
 		throw new Error("Node.js is required for the launcher diagnostic test");
-	run(["tar", "-xf", archive], temp);
+	run(["tar", "-xf", path.basename(archive)], temp);
 	const bin = path.join(temp, "package", "src", "cli.cjs");
 	expect(await Bun.file(bin).text()).toStartWith("#!/usr/bin/env bun\n");
 	expect(run([node, bin], caller, 1).stderr.trim()).toBe(
@@ -88,6 +104,134 @@ test("bunx rejects an invalid action before writing any SQL", async () => {
 			path.join(caller, "queries/create/invalid_action.sql")
 		).exists()
 	).toBe(false);
+}, 60_000);
+
+test("review: blank connection and output options fail without emitting SQL", async () => {
+	const file = "blank_options.json";
+	await Bun.write(path.join(caller, file), '[{"id":1}]');
+	for (const option of ["-c", "-o", "-d"])
+		for (const value of ["", " \t"])
+			expectFailure(
+				[file, option, value],
+				`${option} requires a non-blank value`
+			);
+}, 60_000);
+
+test("review: export cannot overwrite input paths, aliases or existing JSON", async () => {
+	const name = "protected_input.json";
+	const source = path.join(caller, name);
+	const original = '[{"id":1,"label":"keep"}]';
+	const alias = path.join(caller, "input-hardlink.sql");
+	await Bun.write(source, original);
+	await link(source, alias);
+	expectFailure([name, "-o", name], "input file");
+	expectFailure([source, "-o", `./${name}`], "input file");
+	expectFailure(["protected_*.json", "-o", alias], "input file");
+	if (process.platform === "win32")
+		expectFailure([name, "-o", name.toUpperCase()], "input file");
+	else {
+		const symbolic = path.join(caller, "input-symlink.sql");
+		await symlink(source, symbolic);
+		expectFailure([name, "-o", symbolic], "regular file");
+		expect((await lstat(symbolic)).isSymbolicLink()).toBe(true);
+		const realInput = path.join(caller, "symbolic-target.data");
+		const linkedInput = path.join(caller, "symbolic-input.json");
+		await Bun.write(realInput, original);
+		await symlink(realInput, linkedInput);
+		expectFailure([linkedInput, "-o", realInput], "input file");
+		expect(await Bun.file(realInput).text()).toBe(original);
+	}
+
+	await Bun.write(path.join(caller, "other_input.json"), '[{"id":2}]');
+	// A shell-expanded glob can assign its first match to -o instead of the inputs.
+	expectFailure(["-o", name, "other_input.json"], "existing JSON file");
+	expect(await Bun.file(source).text()).toBe(original);
+	expect(await Bun.file(alias).text()).toBe(original);
+
+	const batch = path.join(caller, "protected-batch");
+	const target = path.join(batch, "insert", "other_input_1.sql");
+	await mkdir(path.dirname(target), { recursive: true });
+	await link(source, target);
+	expectFailure([name, "other_input.json", "-d", batch], "input file");
+	expect(await readdir(batch)).toEqual(["insert"]);
+	expect(await Bun.file(source).text()).toBe(original);
+	if (process.platform !== "win32") {
+		await rm(target);
+		await symlink(source, target);
+		expectFailure([name, "other_input.json", "-d", batch], "regular file");
+		expect(await readdir(batch)).toEqual(["insert"]);
+		expect(await Bun.file(source).text()).toBe(original);
+	}
+}, 60_000);
+
+test("review: non-regular destinations cannot be replaced", async () => {
+	const name = "special_target.json";
+	await Bun.write(path.join(caller, name), '[{"id":1}]');
+	if (process.platform !== "win32") {
+		const fifo = path.join(caller, "export-pipe");
+		run(["mkfifo", fifo], caller);
+		expectFailure([name, "-o", fifo], "regular file");
+		expect((await lstat(fifo)).isFIFO()).toBe(true);
+		const device = path.join(caller, "device-link");
+		await symlink("/dev/null", device);
+		expectFailure([name, "-o", device], "regular file");
+		expect((await lstat(device)).isSymbolicLink()).toBe(true);
+	}
+	const directory = path.join(caller, "directory-target");
+	await mkdir(directory);
+	expectFailure([name, "-o", directory], "regular file");
+}, 60_000);
+
+test.skipIf(process.platform !== "win32")(
+	"reserved Windows devices cannot be file outputs",
+	async () => {
+		const name = "device_target.json";
+		await Bun.write(path.join(caller, name), '[{"id":1}]');
+		for (const device of [
+			"NUL",
+			"nUl.txt",
+			"CONOUT$",
+			"COM¹.sql",
+			"\\\\.\\NUL"
+		])
+			expectFailure([name, "-o", device], "Windows device path");
+	},
+	60_000
+);
+
+test("review: duplicate batch names fail before writing while scripts retain both inputs", async () => {
+	const first = "first/shared.json";
+	const second = "second/shared.json";
+	await Bun.write(path.join(caller, first), '[{"id":1}]');
+	await Bun.write(path.join(caller, second), '[{"id":2}]');
+	for (const duplicate of [second, "third/SHARED.json"]) {
+		await Bun.write(path.join(caller, duplicate), '[{"id":2}]');
+		expectFailure(
+			[first, duplicate, "-d", "duplicates"],
+			"same batch output name"
+		);
+		expect(await readdir(caller)).not.toContain("duplicates");
+	}
+	const script = bunx([first, second]).stdout;
+	expect(script).toContain('INSERT INTO "shared"("id") VALUES (1)');
+	expect(script).toContain('INSERT INTO "shared"("id") VALUES (2)');
+	bunx([first, second, "-o", "combined.sql"]);
+	expect(await Bun.file(path.join(caller, "combined.sql")).text()).toBe(
+		script
+	);
+}, 60_000);
+
+test("explicit input paths cannot be silently skipped", async () => {
+	await Bun.write(path.join(caller, "recognised.json"), '[{"id":1}]');
+	await Bun.write(path.join(caller, "unrecognised.jsonl"), '{"id":2}\n');
+	expectFailure(
+		["recognised.json", "unrecognised.jsonl"],
+		"Input must be a JSON file"
+	);
+	expectFailure(
+		["recognised.json", "nothing-*.json"],
+		"No JSON files matched"
+	);
 }, 60_000);
 
 test("bunx imports relative and absolute files, directories and globs from the caller's folder", async () => {
@@ -115,9 +259,13 @@ test("bunx imports relative and absolute files, directories and globs from the c
 	expect(stdout).toEndWith("COMMIT;\n");
 	expect(stdout).not.toContain("Success!");
 	expect(await readdir(caller)).not.toContain("queries");
-	await Bun.write(path.join(caller, "all.sql"), "old contents\n");
+	const singleFile = path.join(caller, "all.sql");
+	await Bun.write(singleFile, "old contents\n");
+	if (process.platform !== "win32") await chmod(singleFile, 0o640);
 	expect(bunx([...args, "-o", "all.sql"]).stdout).toBe("");
-	expect(await Bun.file(path.join(caller, "all.sql")).text()).toBe(stdout);
+	expect(await Bun.file(singleFile).text()).toBe(stdout);
+	if (process.platform !== "win32")
+		expect((await lstat(singleFile)).mode & 0o777).toBe(0o640);
 	expect(bunx([...args, "-d", "batch sql"]).stdout).toBe("");
 	for (const [file] of inputs) {
 		const { name } = path.parse(file);
@@ -184,6 +332,41 @@ test("the installed CLI stops quietly when its downstream reader closes", async 
 }, 15_000);
 
 const serverUrl = process.env.TEST_DATABASE_URL;
+
+test.skipIf(!serverUrl)(
+	"a direct import sends same-name inputs to one table",
+	async () => {
+		const table = `jtp_packed_shared_${process.pid}_${Date.now()}`;
+		const first = `direct-first/${table}.json`;
+		const second = `direct-second/${table}.json`;
+		await Bun.write(path.join(caller, first), '[{"id":1}]');
+		await Bun.write(path.join(caller, second), '[{"id":2}]');
+		const db = new Client({ connectionString: serverUrl });
+		await db.connect();
+		try {
+			await mkdir(path.join(caller, "not-an-output-file"));
+			expectFailure(
+				[first, "-c", serverUrl!, "-o", "not-an-output-file"],
+				"regular file"
+			);
+			expect(
+				(await db.query("SELECT to_regclass($1) AS name", [table])).rows
+			).toEqual([{ name: null }]);
+			expect(bunx([first, second, "-c", serverUrl!]).stdout).toBe("");
+			expect(
+				(await db.query(`SELECT id FROM "${table}" ORDER BY id`)).rows
+			).toEqual([{ id: 1 }, { id: 2 }]);
+		} finally {
+			try {
+				await db.query(`DROP TABLE IF EXISTS "${table}"`);
+			} finally {
+				await db.end();
+			}
+		}
+	},
+	60_000
+);
+
 test.skipIf(!serverUrl)(
 	"the installed binary imports into PostgreSQL with -c",
 	async () => {

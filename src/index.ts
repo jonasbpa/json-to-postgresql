@@ -39,8 +39,14 @@ const options = program.opts<{
 	output?: string;
 	outDir?: string;
 }>();
-if (options.output === "" || options.outDir === "")
-	program.error("error: output paths must be non-empty");
+for (const [flag, value] of [
+	["-c", options.connection],
+	["-o", options.output],
+	["-d", options.outDir]
+]) {
+	if (value !== undefined && value.trim() === "")
+		program.error(`error: ${flag} requires a non-blank value`);
+}
 
 const config: ImportConfig = {
 	filePath: program.args,

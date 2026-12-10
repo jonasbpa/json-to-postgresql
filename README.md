@@ -102,6 +102,12 @@ bunx json-to-postgresql [options] <files, directories or globs...>
 | `-i`, `--ignore <columns>` | Columns to leave out, separated by commas: `-i password,notes` | None |
 
 Choose one of `-o` and `-d`. With neither, SQL goes to stdout unless you supplied `-c`.
+Omit an option entirely when you do not need it. `-c`, `-o` and `-d` require non-blank values.
+
+`-o` accepts a new path or an existing regular file. Exports refuse to overwrite inputs or existing `.json` files, and reject symbolic links, devices and named pipes as destinations. On Windows PowerShell 5.1, use `-o` to save SQL because shell redirection writes UTF-16.
+On Unix, new SQL files are private to the owner, and replacing a regular export preserves its permission bits.
+
+With `-d`, each input must have a distinct base name, ignoring case, even across folders. Stdout, `-o` and direct imports process same-name inputs in order against the same table, subject to the usual primary-key conflict rules.
 
 ### Actions
 
@@ -144,6 +150,8 @@ psql -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -f queries/create/users.sql -f querie
 
 Stdout and `-o` already put the import in a transaction. Use plain `psql` with `ON_ERROR_STOP=1`. With `psql -1 -f -`, a producer killed during a pipe can leave part of the import behind because `psql` commits its own transaction when the pipe ends. The individual `-d` files can be run separately and have no shared transaction.
 
+Direct imports with `-c` execute each statement separately. If one fails, PostgreSQL can keep earlier changes.
+
 Each script starts with `SET client_encoding = 'UTF8';`. This version writes ASCII SQL with PostgreSQL escapes for characters outside ASCII, so file names, keys and values remain data even if the encoding setting rolls back. Regenerate SQL files from earlier versions before running them.
 
 ## Known limits
@@ -151,6 +159,8 @@ Each script starts with `SET client_encoding = 'UTF8';`. This version writes ASC
 A file still decides which table and columns are created or changed, and `-r` overwrites rows. Generate and review the SQL when you are unsure about a file.
 
 The CLI reads each JSON input in full and keeps the parsed inputs in memory to determine the column types and validate a whole script before exporting. It generates and writes SQL one chunk at a time.
+
+Use a UTF-8 database for Unicode data. PostgreSQL databases using `SQL_ASCII` cannot decode the Unicode escapes used by this CLI for non-ASCII text and names.
 
 Your data needs this shape:
 
